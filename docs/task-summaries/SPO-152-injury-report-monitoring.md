@@ -41,10 +41,10 @@ Logger: `app.services.injury_report_monitor`.
 | Check | When | Level |
 |---|---|---|
 | Game-day fetch failed | `fetch_failure_text` is set, or the fetch raised | ERROR |
-| T-time report missing | `now >= decision_time(tip)` and no complete row at that slot's instant | ERROR |
+| T-time report missing | `now` in `[T, tip)` and no complete row at that slot's instant | ERROR |
 | NOT YET SUBMITTED rate high, close to tip | rate `>= NYS_RATE_ALERT_THRESHOLD` and `close_to_tip` | WARNING |
 
-`alert_missing_t_time_report(*, now, tip, present) -> None` logs one line, `injury report missing at T`, and nothing else. Before T it returns. `alert_missing_slots(conn, *, now, tips)` dedupes by slot instant and does not call the CDN.
+`alert_missing_t_time_report(*, now, tip, present) -> None` logs one line, `injury report missing at T`, and nothing else. It logs only while `now` is in `[T, tip)`. Before T and at tip it returns. `alert_missing_slots(conn, *, now, tips)` dedupes by slot instant and does not call the CDN.
 
 `alert_high_nys_rate(*, now, tip, rate) -> None` logs `injury report not_yet_submitted rate 0.XX is high close to tip`.
 
@@ -152,3 +152,20 @@ Acceptance coverage is `backend/tests/test_spo152_injury_report_monitoring.py` (
 Full backend suite: 2089 passed, 17 skipped, 4 xfailed, 0 failed.
 
 The injury, migration, and health files run on their own: 175 passed.
+
+## QA round 1
+
+CDN responses in the acceptance tests load from `backend/tests/fixtures/nba_injury_cdn` through `_cdn()`. HTML 403 uses `html_403.meta.json`. A 429 uses `text_plain.meta.json` with the status passed in. A 200 uses `existing.meta.json` and `synthetic_body.bin`. No fixture file was added or edited. The drawn PDF helper stays. The stand-in CDN body does not parse, so the recovery row is that drawn PDF written after the 200.
+
+The rate text still lives in `source_refreshes.error`. A comment next to `_NYS_RATE_PREFIX` says no reader uses `error` today (readers use `complete`), and that a later reader of `error` would treat the rate as a failure. The rate should get its own column at the next migration.
+
+The missing-T ERROR is limited to `[T, tip)`. At tip and after, that game is quiet. `test_missing_t_error_is_only_inside_the_window` pins it.
+
+QA's 14 tests are in `backend/tests/test_spo152_qa_pr141.py`, applied as written. None of them needed a product-code change beyond the window bound. The fetcher, migrations, settings, and `GET /api/health` were not edited.
+
+Mutation checks, restored before the full suite:
+
+1. One hand-typed HTML 403 was put back in place of `_cdn("html_403.meta.json")`. `test_cdn_responses_come_from_fixtures` failed on `headers={`. Restored.
+2. The `[T, tip)` bound was removed. `test_missing_t_error_is_only_inside_the_window` failed (`assert 1 == 0` at tip). Restored.
+
+The two test files together: 29 passed. Full backend suite after the restore: 2105 passed, 17 skipped, 4 xfailed, 0 failed.

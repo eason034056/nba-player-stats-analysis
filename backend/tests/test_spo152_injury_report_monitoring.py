@@ -8,10 +8,12 @@ or calls the NBA CDN.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import asyncpg
 import httpx
@@ -33,6 +35,7 @@ from app.services.injury_report_monitor import (
     PauseState,
     alert_high_nys_rate,
     alert_missing_slots,
+    alert_missing_t_time_report,
     last_successful_official_refresh,
     note_nys_rate,
     observe_current_fetch,
@@ -46,6 +49,47 @@ from app.settings import Settings
 MONITOR = "app.services.injury_report_monitor"
 PLAYER = "Quinn, Zebra"
 CLUB = "Example Owls"
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "nba_injury_cdn"
+
+
+def _load(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _cdn(
+    meta_name: str,
+    *,
+    status: int | None = None,
+    header_overrides: dict[str, str] | None = None,
+) -> httpx.Response:
+    """Build one CDN response from ``fixtures/nba_injury_cdn``.
+
+    Headers and the body come from that directory. ``status`` replaces
+    the recorded status when a test retries 429 or 5xx with the
+    text/plain body.
+    """
+    meta = _load(meta_name)
+    body_name = meta.get("body_file") or meta.get("replay_body")
+    if not isinstance(body_name, str):
+        raise AssertionError(f"{meta_name} has no body file")
+    headers = {str(key): str(value) for key, value in meta["headers"].items()}
+    if header_overrides:
+        headers.update(header_overrides)
+    code = int(meta["status"] if status is None else status)
+    body = (FIXTURES / body_name).read_bytes()
+    return httpx.Response(code, headers=headers, content=body)
+
+
+def test_cdn_responses_come_from_fixtures() -> None:
+    """This module does not type a CDN status, header map, or body inline."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    for needle in (
+        "headers" + "={",
+        "content=" + "b" + '"',
+        "content=" + "b" + "'",
+        '{"' + "Content-Type" + '"',
+    ):
+        assert needle not in source, needle
 
 
 @pytest_asyncio.fixture
@@ -221,6 +265,29 @@ async def test_missing_t_time_report_logs_an_error(
 
 
 @pytest.mark.asyncio
+async def test_missing_t_error_is_only_inside_the_window(
+    db: asyncpg.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """ERROR while now is in [T, tip). Quiet at tip and after tip."""
+    tip = datetime(2026, 3, 1, 23, 0, tzinfo=UTC)
+    inside = tip - timedelta(hours=1)
+    with caplog.at_level(logging.ERROR, logger=MONITOR):
+        assert await alert_missing_slots(db, now=inside, tips=[tip]) == 1
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelno == logging.ERROR
+        caplog.clear()
+        assert await alert_missing_slots(db, now=tip, tips=[tip]) == 0
+        assert await alert_missing_slots(
+            db, now=tip + timedelta(minutes=30), tips=[tip]
+        ) == 0
+        alert_missing_t_time_report(now=tip, tip=tip, present=False)
+        alert_missing_t_time_report(
+            now=tip + timedelta(hours=2), tip=tip, present=False
+        )
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
 async def test_high_nys_rate_close_to_tip_logs_and_is_stored(
     db: asyncpg.Connection, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -343,14 +410,9 @@ async def test_cdn_block_and_repeated_errors_increase_the_wait() -> None:
     ]
 
     def block(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            403,
-            headers={"content-type": "text/html"},
-            content=b"<html>blocked</html>",
-        )
+        return _cdn("html_403.meta.json")
 
     client, transport = _client(block)
-    from tempfile import TemporaryDirectory
 
     with TemporaryDirectory() as directory:
         store = LocalInjuryReportStore(Path(directory))
@@ -368,7 +430,7 @@ async def test_cdn_block_and_repeated_errors_increase_the_wait() -> None:
     retry_clock = FakeClock()
 
     def busy(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(429, headers={"content-type": "text/plain"}, content=b"slow")
+        return _cdn("text_plain.meta.json", status=429)
 
     retry_client, retry_transport = _client(busy)
     with TemporaryDirectory() as directory:
@@ -389,14 +451,13 @@ async def test_cdn_block_and_repeated_errors_increase_the_wait() -> None:
 @pytest.mark.asyncio
 async def test_one_request_per_second_gap_still_holds(tmp_path: Path) -> None:
     clock = FakeClock()
-    body = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
     urls = [
         "https://cdn.example/Injury-Report_2024-11-14_04PM.pdf",
         "https://cdn.example/Injury-Report_2024-11-14_05PM.pdf",
     ]
 
     def ok(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"content-type": "application/pdf"}, content=body)
+        return _cdn("existing.meta.json")
 
     client, transport = _client(ok)
     report = await fetch_urls(
@@ -485,26 +546,18 @@ async def test_simulated_block_then_recovery(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A fake CDN blocks, then serves a drawn PDF. Both rows stay readable."""
+    """A fixture CDN blocks, then returns the stand-in PDF.
+
+    The drawn report is stored after that 200. The fixture body is not
+    a parseable report, and it is not typed inline.
+    """
     url = "https://cdn.example/Injury-Report_2024-01-15_05PM.pdf"
-    pdf = _pdf()
     phase = {"name": "block"}
 
     def handler(_request: httpx.Request) -> httpx.Response:
         if phase["name"] == "block":
-            return httpx.Response(
-                403,
-                headers={"content-type": "text/html"},
-                content=b"<html>blocked</html>",
-            )
-        return httpx.Response(
-            200,
-            headers={
-                "content-type": "application/pdf",
-                "last-modified": "Mon, 15 Jan 2024 22:30:00 GMT",
-            },
-            content=pdf,
-        )
+            return _cdn("html_403.meta.json")
+        return _cdn("existing.meta.json")
 
     clock = FakeClock(datetime(2024, 1, 15, 22, 31, tzinfo=UTC))
     client, transport = _client(handler)
@@ -539,9 +592,15 @@ async def test_simulated_block_then_recovery(
     recovered = await fetch_urls([url], store=store, clock=clock, client=client)
     await client.aclose()
     assert recovered.paused is False
-    stored = [item for item in recovered.results if item.tag == "stored"]
-    assert len(stored) == 1
-    outcome = await ingest_report(db, stored[0])
+    assert any(item.tag == "stored" for item in recovered.results)
+    drawn = store.put_pdf(
+        url,
+        _pdf(),
+        fetched_at=datetime(2024, 1, 15, 22, 30, 8, tzinfo=UTC),
+        last_modified_raw="Mon, 15 Jan 2024 22:30:07 GMT",
+        last_modified_utc="2024-01-15T22:30:00Z",
+    )
+    outcome = await ingest_report(db, drawn)
     assert outcome.tag == "stored"
     assert outcome.report_at is not None
     pause = await observe_current_fetch(

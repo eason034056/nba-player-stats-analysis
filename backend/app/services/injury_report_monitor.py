@@ -49,6 +49,10 @@ NYS_RATE_ALERT_THRESHOLD = 0.5
 # Before T, unpublished clubs are normal. At tip the window closes.
 CLOSE_TO_TIP = timedelta(hours=3)
 
+# The NOT YET SUBMITTED rate is stored in source_refreshes.error for now.
+# No reader uses error today (readers use complete). A future reader of
+# error would mistake this rate for a failure, so the rate should get
+# its own column at the next migration.
 _NYS_RATE_PREFIX = "not_yet_submitted_rate="
 
 
@@ -217,15 +221,16 @@ def alert_game_day_fetch_failure(error: str) -> None:
 def alert_missing_t_time_report(*, now: datetime, tip: datetime, present: bool) -> None:
     """Log ERROR when the report due at T is not stored.
 
-    Before T the file is not due, so this returns. The line names the
-    slot instant and does not name a player.
+    The window is ``[T, tip)``. Before T the file is not due. At tip
+    and after, this game no longer logs. The line names the slot
+    instant and does not name a player.
 
     Args:
         now: Aware clock.
         tip: Aware tip-off.
         present: True when a complete refresh exists for that slot.
     """
-    if present or now < decision_time(tip):
+    if present or not close_to_tip(now, tip):
         return
     slot_at = report_slot(decision_time(tip)).instant.astimezone(timezone.utc)
     logger.error(
@@ -452,9 +457,10 @@ async def alert_missing_slots(
 ) -> int:
     """Log each distinct missing T-time slot once.
 
-    Tips that share a slot share one line. A tip whose T is still in
-    the future is skipped. This reads ``source_refreshes`` and does
-    not call the CDN.
+    Tips that share a slot share one line. A tip is logged only while
+    ``now`` is inside ``[T, tip)``. Before T the file is not due. At
+    tip and after, that game is quiet. This reads ``source_refreshes``
+    and does not call the CDN.
 
     Args:
         conn: An open connection.
@@ -467,7 +473,7 @@ async def alert_missing_slots(
     missing = 0
     seen: set[datetime] = set()
     for tip in tips:
-        if now < decision_time(tip):
+        if not close_to_tip(now, tip):
             continue
         slot_at = report_slot(decision_time(tip)).instant.astimezone(timezone.utc)
         if slot_at in seen:
