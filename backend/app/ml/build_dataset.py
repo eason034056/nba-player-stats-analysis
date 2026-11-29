@@ -29,6 +29,12 @@ the official count columns empty. The metadata note follows that source:
 ``reported`` keeps the existing sentence, and ``actual`` says the minute
 and share columns are filled. The default column list does not change.
 
+``--admit-placeholder-openers`` defaults off. Off keeps the strict rule:
+an opening game-odds row counts only when ``snapshot_at <= T``. On also
+keeps an opening row stamped exactly at tip when ``games.date`` is strictly
+before ``--placeholder-era-before`` (default ``2026-01-01``, unconfirmed).
+Prop odds are never features. The Parquet columns do not change.
+
 This command does not write ``predictions`` and does not create a feature
 table. It is not imported by the API.
 """
@@ -112,6 +118,10 @@ from app.ml.load import (
     output_span,
     sanitize_error,
 )
+from app.ml.placeholder_openers import (
+    DEFAULT_PLACEHOLDER_ERA_BEFORE,
+    placeholder_metadata,
+)
 from app.ml.sources import absence_source_names, feature_source_names
 
 logger = logging.getLogger(__name__)
@@ -190,6 +200,16 @@ def parse_seasons(text: str) -> tuple[int, int]:
     return start, end
 
 
+def _iso_date(text: str) -> date:
+    """Parse ``YYYY-MM-DD`` for ``--placeholder-era-before``."""
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "placeholder-era-before must be YYYY-MM-DD"
+        ) from exc
+
+
 def _hours(text: str) -> float:
     try:
         value = float(text)
@@ -242,6 +262,28 @@ def build_parser() -> argparse.ArgumentParser:
             "Absence numbers to store. reported (default) is the pregame export. "
             "actual is the box-score stand-in export: info_source is standin and "
             "the official count columns stay empty. Output column names do not change."
+        ),
+    )
+    parser.add_argument(
+        "--admit-placeholder-openers",
+        action="store_true",
+        help=(
+            "Also treat an opening game-odds row stamped exactly at tip as pregame, "
+            "when the game date is strictly before --placeholder-era-before. "
+            "Default: off. Prop odds are never included. "
+            "Off matches the strict snapshot_at <= T rule."
+        ),
+    )
+    parser.add_argument(
+        "--placeholder-era-before",
+        type=_iso_date,
+        default=None,
+        help=(
+            "Game dates strictly before this day are the placeholder era. "
+            "Used only with --admit-placeholder-openers. "
+            "Omitted means 2026-01-01, which is not measured in "
+            "docs/decisions/SPO-138/data-model.md or the SPO-138k task summary. "
+            "Confirm that date on real data."
         ),
     )
     return parser
@@ -622,6 +664,9 @@ def assemble_dataset(
     coverage_relation_note: str | None = None,
     official_rows: Sequence[OfficialReportRow] | None = None,
     official_refreshes: Sequence[OfficialRefresh] = (),
+    admit_placeholder_openers: bool = False,
+    placeholder_era_before: date | None = None,
+    placeholder_era_source: str = "documented_default",
 ) -> Dataset:
     """Build dataset rows from already loaded records.
 
@@ -663,6 +708,14 @@ def assemble_dataset(
         git_head: Commit recorded in the metadata.
         league: League to keep. Ids overlap across leagues, so the other
             league is ignored. Absence logic runs for NBA only.
+        admit_placeholder_openers: Default false. True also keeps opening
+            game-odds rows stamped exactly at the game's real tip when the
+            game date is before ``placeholder_era_before``. T itself does
+            not move. Prop odds are not read.
+        placeholder_era_before: Era cutoff. None uses 2026-01-01 and records
+            that default as unconfirmed.
+        placeholder_era_source: ``documented_default``, ``cli``, or ``caller``.
+            Stored in metadata. It does not change which rows match.
 
     Returns:
         Kept rows and the metadata dict.
@@ -673,6 +726,13 @@ def assemble_dataset(
         raise DatasetError("absence source must be actual or reported")
     if injury_coverage not in (COVERAGE_UNKNOWN, COVERAGE_COVERED):
         raise DatasetError("injury coverage must be unknown or covered")
+    if placeholder_era_source not in ("documented_default", "cli", "caller"):
+        raise DatasetError("placeholder era source must be documented_default, cli, or caller")
+    era_before = (
+        DEFAULT_PLACEHOLDER_ERA_BEFORE
+        if placeholder_era_before is None
+        else placeholder_era_before
+    )
     by_game = _index_games(games, league)
     by_player = _group_stats(stats, league)
     by_label = _index_actuals(actuals, league)
@@ -719,6 +779,10 @@ def assemble_dataset(
                     bdl_game_id=target.bdl_game_id,
                     is_home=home_flag if isinstance(home_flag, bool) else None,
                     as_of=instant.as_of,
+                    admit_placeholder_openers=admit_placeholder_openers,
+                    tip=game.datetime_utc,
+                    game_date=game.game_date,
+                    placeholder_era_before=era_before,
                 )
             )
             cell = reader.cell(target, game, instant.as_of)
@@ -797,6 +861,11 @@ def assemble_dataset(
         "game_odds_measurement": MEASUREMENT_STATUS,
         "game_odds_measurement_sql": MEASUREMENT_SQL,
         "game_odds_limitation": OPENING_ODDS_LIMITATION,
+        "placeholder_openers": placeholder_metadata(
+            admit=admit_placeholder_openers,
+            era_before=era_before,
+            era_source=placeholder_era_source,
+        ),
     }
     return Dataset(rows=kept, metadata=metadata)
 
@@ -852,6 +921,9 @@ async def export_dataset(
     league: str = "nba",
     git_head: str | None = None,
     absence_source: str = SOURCE_REPORTED,
+    admit_placeholder_openers: bool = False,
+    placeholder_era_before: date | None = None,
+    placeholder_era_source: str = "documented_default",
 ) -> dict[str, object]:
     """Load one window and write Parquet plus metadata.
 
@@ -895,6 +967,9 @@ async def export_dataset(
         official_rows=official_rows,
         official_refreshes=official_refreshes,
         absence_source=absence_source,
+        admit_placeholder_openers=admit_placeholder_openers,
+        placeholder_era_before=placeholder_era_before,
+        placeholder_era_source=placeholder_era_source,
     )
     write_outputs(dataset, out)
     logger.info("wrote %s rows", dataset.metadata["row_count"])
@@ -915,6 +990,11 @@ def main(argv: list[str] | None = None) -> int:
                 out=args.out,
                 league=args.league,
                 absence_source=args.absence_source,
+                admit_placeholder_openers=args.admit_placeholder_openers,
+                placeholder_era_before=args.placeholder_era_before,
+                placeholder_era_source=(
+                    "documented_default" if args.placeholder_era_before is None else "cli"
+                ),
             )
         )
     except (LoadError, DatasetError, OSError, ValueError) as exc:

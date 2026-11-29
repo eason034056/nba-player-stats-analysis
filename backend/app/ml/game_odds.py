@@ -31,7 +31,7 @@ observed it then.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 
 from app.ml.load import GameOddsRecord
 from app.ml.sources import opening_game_odds_visible
@@ -115,12 +115,21 @@ def opening_odds_features(
     bdl_game_id: int,
     is_home: bool | None,
     as_of: datetime,
+    admit_placeholder_openers: bool = False,
+    tip: datetime | None = None,
+    game_date: date | None = None,
+    placeholder_era_before: date | None = None,
 ) -> dict[str, object]:
     """Aggregate opening lines for one player-game.
 
     ``rows`` may include other games, other leagues, closing or live rows,
     NULL timestamps, and rows after ``as_of``. Those rows are ignored.
     ``as_of`` is the row's T. This function does not compute another cutoff.
+
+    ``admit_placeholder_openers`` defaults to false. False is the strict
+    rule only. True may also keep an opening row stamped exactly at ``tip``
+    when ``game_date`` is before ``placeholder_era_before``. See
+    :func:`app.ml.sources.opening_game_odds_visible`.
 
     Args:
         rows: Odds records, already loaded or built in memory.
@@ -130,6 +139,14 @@ def opening_odds_features(
             it is the away team, None when the home team is unknown.
             None leaves both implied-point features NULL.
         as_of: T for this game, timezone-aware.
+        admit_placeholder_openers: When false (the default), tip-stamped
+            openers stay out unless they are already at or before T.
+        tip: ``games.datetime_utc`` for the placeholder check. Ignored
+            when the flag is false. NULL is not a tip.
+        game_date: ``games.date`` for the era check. Ignored when the flag
+            is false.
+        placeholder_era_before: First date outside the placeholder era.
+            Required when the flag is true.
 
     Returns:
         The median spread and total, both sides' implied points, and the
@@ -150,6 +167,10 @@ def opening_odds_features(
             snapshot_kind=row.snapshot_kind,
             snapshot_at=row.snapshot_at,
             as_of=as_of,
+            admit_placeholder_openers=admit_placeholder_openers,
+            tip=tip,
+            game_date=game_date,
+            placeholder_era_before=placeholder_era_before,
         ):
             continue
         eligible.append(row)
