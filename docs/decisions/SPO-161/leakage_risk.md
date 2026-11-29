@@ -16,7 +16,7 @@ An exact-at-tip stamp is a placeholder, not a true time. Equality with `games.da
 ## How the flag contains the risk
 
 - Default is off. A normal `build_dataset` run uses `snapshot_at <= T` only.
-- The exception is only an opening `game_odds_snapshots` row, only when `snapshot_at` equals the real tip, and only when `games.date` is strictly before `--placeholder-era-before`.
+- The exception is only an opening `game_odds_snapshots` row, only when `snapshot_at` equals the real tip, and only when `games.date` is strictly before `--placeholder-era-before`. The era check uses `games.date`, not the tip's calendar day in UTC. A 22:00 America/New_York tip on 2025-12-31 is 03:00 UTC on 2026-01-01, and that game is still inside the era when the cutoff is 2026-01-01.
 - The documented default of that date is `2026-01-01`. No measured cutoff is in `docs/decisions/SPO-138/data-model.md` or the SPO-138k task summary. Game-odds opener timing is still PENDING. Metadata sets `era_before_needs_confirmation` to true.
 - `2026-01-01` itself is outside the era. A tip-stamped opener on that date or later stays out.
 - Prop odds stay forbidden as features. `player_prop_snapshots` is rejected by name. `line_visible_at_t` does not receive the flag.

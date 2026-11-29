@@ -12,7 +12,7 @@ T is still tip minus `--hours-before-tip` (default 3), from `prediction_instant`
 **Types**
 
 - `admit_placeholder_openers: bool`, default `False`.
-- `placeholder_era_before: datetime.date`. A game is in the placeholder era only when `games.date` is strictly before this day. The documented default is `2026-01-01`. It is not a measured date (see Evidence). Passing no date uses that default and records `era_source = documented_default`. The low-level check raises `ValueError` if the flag is on and the date is missing, so a caller cannot turn the flag on and silently invent a cutoff.
+- `placeholder_era_before: datetime.date`. A game is in the placeholder era only when `games.date` is strictly before this day. That check uses the game date, not the tip's UTC day: a 22:00 America/New_York tip on 2025-12-31 is 03:00 UTC on 2026-01-01 and is still inside a 2026-01-01 cutoff. The documented default is `2026-01-01`. It is not a measured date (see Evidence). Passing no date uses that default and records `era_source = documented_default`. The low-level check raises `ValueError` if the flag is on and the date is missing, so a caller cannot turn the flag on and silently invent a cutoff.
 - Tip match: `snapshot_at` and `games.datetime_utc` are the same UTC instant. Tolerance is `timedelta(0)` (`tip_tolerance_seconds = 0`). One microsecond later is out. A NULL tip is not a tip, so the flag does not admit that game. The midnight fallback in `asof.py` is T, not a tip, and it is not used as one.
 - Source is hard-coded to `game_odds_snapshots` and `snapshot_kind = opening`. `player_prop_snapshots` returns false from `placeholder_opener_admitted` even when the timestamps match. `line_visible_at_t` is not given the flag.
 
@@ -76,7 +76,7 @@ Real-database numbers are not in this change. `docs/decisions/SPO-161/ablation_r
 | Join | `backend/app/ml/game_odds.py` | `opening_odds_features` passes the flag through. |
 | Export | `backend/app/ml/build_dataset.py` | CLI flags and the metadata block. This is the only file that #139 also touches. |
 | Ablation | `backend/app/ml/ablation_openers.py` | New CLI. Three arms, shared rows, MAE / Brier, date-cluster bootstrap. |
-| Tests | `backend/tests/test_spo161_placeholder_openers.py`, `test_spo161_placeholder_openers_db.py`, `tests/spo161_rows.py` | Synthetic rows only. The DB test uses the scratch database. |
+| Tests | `backend/tests/test_spo161_placeholder_openers.py`, `test_spo161_placeholder_openers_db.py`, `test_spo161_qa_pr142.py`, `tests/spo161_rows.py` | Synthetic rows only. The DB test uses the scratch database. The QA file pins the flag-off hash, the bootstrap seed, and each named raise. |
 | Docs | `docs/decisions/SPO-161/leakage_risk.md`, `ablation_protocol.md`, `ablation_results.md` | Risk, protocol, and a one-line results placeholder. |
 
 `ablation_injury.py`, `asof.py`, `load.py`, `features.py`, `baseline.py`, `absence.py`, and `docs/progress.md` are not edited.
@@ -95,7 +95,7 @@ Fixtures only. No live API and no player-level file is committed.
 - The ablation fixture excludes its two 2026-27 rows. The bootstrap repeats with the same seed, clusters on the game date, and a missing column raises `OpenerAblationError` (the CLI prints that message, not a `KeyError` traceback).
 - The database test seeds two games on a scratch database and runs `build_dataset` three times.
 
-Backend suite, after `requirements.txt` and `requirements-test.txt` (`reportlab` is test-only; without it, seven injury-PDF modules fail to collect): **2051 passed, 52 skipped, 3 xfailed**. `DATABASE_URL` was set explicitly to a throwaway Postgres 16 (`postgres:16-alpine`) on `127.0.0.1:5441`, not `5434`. The URL used trust authentication, so it had no password, and it is not written here. The three `TestVpcIdConsole` cases did not fail; they are among the xfailed tests on this run.
+Backend suite, after `requirements.txt` and `requirements-test.txt` (`reportlab` is test-only; without it, seven injury-PDF modules fail to collect): **2098 passed, 17 skipped, 4 xfailed**. `DATABASE_URL` was set explicitly to a throwaway Postgres 16 (`postgres:16-alpine`) on `127.0.0.1:5441`, not `5434`. The URL used trust authentication, so it had no password, and it is not written here. `psql` 16 is on `PATH`. Without it, 34 migrate-verify tests skip and the uuid xfail is skipped too, which is the earlier 2051 / 52 / 3 count. `TestVpcIdConsole` is `skipif` when `terraform` is not on `PATH`. It is not an xfail. Terraform is not installed here, and those three tests are part of the 17 skips. The 13 checks in `test_spo161_qa_pr142.py` are included in the 2098.
 
 ## Commands
 
@@ -127,7 +127,7 @@ Keep the DSN in `ML_DATABASE_URL`. Do not print it. Do not point either command 
 
 1. **Workflow — read, then design.** Read `asof.py`, `sources.py`, `game_odds.py`, `build_dataset.py`, `load.py`, and the SPO-138 / SPO-138k / SPO-155 docs before editing. The design section above is that note.
 2. **Blast radius.** The table above. Flag off does not change those callers.
-3. **Prove it works.** Ran. See Commands run below. Backend suite: 2051 passed, 52 skipped, 3 xfailed.
+3. **Prove it works.** Ran. See Commands run below. Backend suite, with `psql` on PATH: 2098 passed, 17 skipped, 4 xfailed. The earlier 2051 / 52 / 3 count was this machine without `psql`. `TestVpcIdConsole` is skipped when terraform is absent, not xfailed.
 4. **Mutation check.** Ran. See Mutation check below. The gate was restored before the suite.
 
 ## Commands run
