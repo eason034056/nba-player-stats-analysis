@@ -8,6 +8,8 @@ cli.py - ``python -m app.backfill``: walk BALLDONTLIE seasons into the history t
     python -m app.backfill --data opening_odds --dsn-env NBA_HISTORY_DATABASE_URL
     python -m app.backfill 2024-2025 --data opening_props --dsn-env NBA_HISTORY_DATABASE_URL
     python -m app.backfill 2026 --data opening_odds --dsn-env NBA_HISTORY_DATABASE_URL
+    python -m app.backfill --data injury_reports --season 2024 2025 --dsn-env DATABASE_URL
+    python -m app.backfill --data injury_reports --dry-run --no-fetch --dsn-env DATABASE_URL
 
 A season is its start year: 2025 is 2025-26. Each season is walked, resuming
 from its checkpoints, and then verified. A past season that passes is marked
@@ -21,6 +23,8 @@ Every fetched page is kept gzipped under ``--raw-dir`` (``raw_cache.py``).
 what it read, without a database: it needs no DSN and writes no checkpoint.
 ``--dry-run`` for opening odds or props reads the game list, fetches, and
 prints the rows it would write. It writes no snapshot and no checkpoint.
+``--dry-run`` for injury reports reads tips, fetches the T-time PDF unless
+``--no-fetch`` is set, parses, and prints counts. It writes no rows.
 
 ``--data opening_odds`` defaults to 2020-21 through 2025-26 when no season
 is given. ``--data opening_props`` defaults to 2024-25 through 2025-26.
@@ -28,6 +32,8 @@ Pass ``2026`` to include 2026-27. Games and stats still require a season.
 
 The DSN comes from the variable ``--dsn-env`` names and the key from
 ``BALLDONTLIE_API_KEY``, so neither is on a command line; neither is printed.
+Injury reports do not read ``BALLDONTLIE_API_KEY``. They still read the DSN
+from ``--dsn-env`` and do not print it.
 Requests are capped at 500 a minute by an in-process limiter. The backend
 stays stopped for the backfill, so no other process shares a Redis budget,
 and the cap leaves the 600/min key's last 100 for callers outside this one.
@@ -318,9 +324,72 @@ async def _run(
         await conn.close()
 
 
-def main(argv: list[str] | None = None, *, today: date | None = None) -> int:
+async def _run_injury_command(
+    dsn: str,
+    *,
+    seasons: Sequence[int],
+    restart: Collection[int],
+    league: str,
+    dry_run: bool,
+    no_fetch: bool,
+    pdf_dir: Path | None,
+    client: object | None,
+    clock: object | None,
+) -> bool:
+    """Read tips, fetch T-time PDFs, and print one coverage block per season.
+
+    The client and clock arguments exist so a test can pass a fake CDN
+    and a fake clock. The command-line path leaves both empty and uses
+    the real client, except ``--no-fetch``, which does not open one.
+    """
+    from app.backfill.injury_reports import format_coverage, run_injury_backfill
+    from app.services.injury_report_fetcher import SystemClock, build_client
+    from app.services.injury_report_store import LocalInjuryReportStore
+
+    if pdf_dir is None:
+        from app.settings import settings
+
+        pdf_dir = Path(settings.injury_pdf_dir)
+    store = LocalInjuryReportStore(pdf_dir)
+    used_clock = clock if clock is not None else SystemClock()
+    conn = await asyncpg.connect(dsn, timeout=10)
+    try:
+        async def _once(http: object | None) -> bool:
+            reports = await run_injury_backfill(
+                conn,
+                seasons=seasons,
+                store=store,
+                clock=used_clock,  # type: ignore[arg-type]
+                client=http,  # type: ignore[arg-type]
+                dry_run=dry_run,
+                no_fetch=no_fetch,
+                restart=restart,
+                league=league,
+            )
+            for report in reports:
+                print(format_coverage(report), flush=True)
+            return all(not report.paused for report in reports)
+
+        if no_fetch:
+            return await _once(None)
+        if client is not None:
+            return await _once(client)
+        async with build_client() as owned:
+            return await _once(owned)
+    finally:
+        await conn.close()
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    today: date | None = None,
+    client: object | None = None,
+    clock: object | None = None,
+) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m app.backfill", description="Walk BALLDONTLIE seasons into the history tables."
+        prog="python -m app.backfill",
+        description="Walk seasons into the history tables, including official injury reports.",
     )
     parser.add_argument(
         "seasons", nargs="*", metavar="SEASON",
@@ -328,13 +397,25 @@ def main(argv: list[str] | None = None, *, today: date | None = None) -> int:
     )
     parser.add_argument(
         "--data",
-        choices=["games_stats", "opening_odds", "opening_props"],
+        choices=["games_stats", "opening_odds", "opening_props", "injury_reports"],
         default="games_stats",
-        help="games_stats, opening_odds (default 2020-2025), or opening_props (default 2024-2025)",
+        help="games_stats, opening_odds (default 2020-2025), opening_props (default 2024-2025), or injury_reports (default 2024-2025)",
+    )
+    parser.add_argument(
+        "--season", nargs="*", default=None, metavar="SEASON",
+        help="injury reports: 2024 or 2024-25, repeatable; default 2024 and 2025",
+    )
+    parser.add_argument(
+        "--no-fetch", action="store_true",
+        help="injury reports: read the local PDF cache only; do not call the CDN",
+    )
+    parser.add_argument(
+        "--pdf-dir", type=Path, default=None,
+        help="injury report PDF cache (default INJURY_PDF_DIR, git-ignored)",
     )
     parser.add_argument(
         "--restart-season", type=int, action="append", default=[], metavar="SEASON",
-        help="walk this season again from page one (repeatable)",
+        help="walk this season again from the start (repeatable)",
     )
     parser.add_argument("--league", choices=["nba"], default="nba")
     parser.add_argument(
@@ -344,23 +425,32 @@ def main(argv: list[str] | None = None, *, today: date | None = None) -> int:
         "--raw-dir", type=Path, default=Path("bdl-raw"), help="where fetched pages are kept (git-ignored)"
     )
     parser.add_argument(
-        "--dry-run", action="store_true", help="read every page and print counts; no database is used"
+        "--dry-run", action="store_true",
+        help="print counts without writing rows; games/stats does not open a database",
     )
     parser.add_argument("--verbose", action="store_true", help="log every page")
     args = parser.parse_args(argv)
 
-    try:
-        seasons = parse_seasons(args.seasons)
-    except ValueError as exc:
-        parser.error(str(exc))
-    if args.data == "games_stats":
-        if not seasons and not args.restart_season:
-            parser.error("give a season: a start year (2025 is 2025-26) or a range (2000-2026)")
-    elif not seasons and not args.restart_season:
-        from app.backfill.opening import default_seasons
+    if args.data == "injury_reports":
+        from app.backfill.injury_reports import injury_season_list
 
-        seasons = default_seasons(args.data)
-    seasons = sorted(set(seasons) | set(args.restart_season))
+        try:
+            seasons = injury_season_list(args.season, args.seasons, args.restart_season)
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        try:
+            seasons = parse_seasons(args.seasons)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.data == "games_stats":
+            if not seasons and not args.restart_season:
+                parser.error("give a season: a start year (2025 is 2025-26) or a range (2000-2026)")
+        elif not seasons and not args.restart_season:
+            from app.backfill.opening import default_seasons
+
+            seasons = default_seasons(args.data)
+        seasons = sorted(set(seasons) | set(args.restart_season))
     current = current_season(today or date.today())
     later = [season for season in seasons if season > current]
     if later:
@@ -369,9 +459,12 @@ def main(argv: list[str] | None = None, *, today: date | None = None) -> int:
     opening = args.data != "games_stats"
     if not dsn and (opening or not args.dry_run):
         parser.error(f"{args.dsn_env} is not set")
-    api_key = os.environ.get(_API_KEY_ENV, "").strip()
-    if not api_key:
-        parser.error(f"{_API_KEY_ENV} is not set")
+    if args.data == "injury_reports":
+        api_key = ""
+    else:
+        api_key = os.environ.get(_API_KEY_ENV, "").strip()
+        if not api_key:
+            parser.error(f"{_API_KEY_ENV} is not set")
 
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
@@ -381,10 +474,16 @@ def main(argv: list[str] | None = None, *, today: date | None = None) -> int:
     redactor = _SecretFilter(secrets)
     _install_secret_filter(redactor)
     try:
-        if args.data == "games_stats" and args.dry_run:
+        if args.data == "injury_reports":
+            passed = asyncio.run(_run_injury_command(
+                dsn, seasons=seasons, restart=frozenset(args.restart_season),
+                league=args.league, dry_run=args.dry_run, no_fetch=args.no_fetch,
+                pdf_dir=args.pdf_dir, client=client, clock=clock,
+            ))
+        elif args.data == "games_stats" and args.dry_run:
             asyncio.run(_preview(api_key, league=args.league, seasons=seasons, raw_dir=args.raw_dir))
             return 0
-        if args.data == "games_stats":
+        elif args.data == "games_stats":
             passed = asyncio.run(_run(
                 dsn, api_key, league=args.league, seasons=seasons,
                 restart=frozenset(args.restart_season), current=current, raw_dir=args.raw_dir,
