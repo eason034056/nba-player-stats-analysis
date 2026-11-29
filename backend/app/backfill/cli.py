@@ -9,7 +9,8 @@ cli.py - ``python -m app.backfill``: walk BALLDONTLIE seasons into the history t
     python -m app.backfill 2024-2025 --data opening_props --dsn-env NBA_HISTORY_DATABASE_URL
     python -m app.backfill 2026 --data opening_odds --dsn-env NBA_HISTORY_DATABASE_URL
     python -m app.backfill --data injury_reports --season 2024 2025 --dsn-env DATABASE_URL
-    python -m app.backfill --data injury_reports --dry-run --no-fetch --dsn-env DATABASE_URL
+    python -m app.backfill --data injury_reports --dry-run --dsn-env DATABASE_URL
+    python -m app.backfill --data injury_reports --dry-run --fetch --dsn-env DATABASE_URL
 
 A season is its start year: 2025 is 2025-26. Each season is walked, resuming
 from its checkpoints, and then verified. A past season that passes is marked
@@ -23,8 +24,12 @@ Every fetched page is kept gzipped under ``--raw-dir`` (``raw_cache.py``).
 what it read, without a database: it needs no DSN and writes no checkpoint.
 ``--dry-run`` for opening odds or props reads the game list, fetches, and
 prints the rows it would write. It writes no snapshot and no checkpoint.
-``--dry-run`` for injury reports reads tips, fetches the T-time PDF unless
-``--no-fetch`` is set, parses, and prints counts. It writes no rows.
+``--dry-run`` for injury reports reads tips and the local PDF cache, parses,
+and prints counts. It does not call the CDN and writes no rows, no refresh
+row, no marker, and no new PDF. ``--dry-run --fetch`` downloads missing
+T-time PDFs at one request per second and still writes none of those.
+``--no-fetch`` on a real run is cache only. ``--fetch`` without ``--dry-run``,
+and ``--fetch`` with ``--no-fetch``, are errors.
 
 ``--data opening_odds`` defaults to 2020-21 through 2025-26 when no season
 is given. ``--data opening_props`` defaults to 2024-25 through 2025-26.
@@ -332,17 +337,23 @@ async def _run_injury_command(
     league: str,
     dry_run: bool,
     no_fetch: bool,
+    fetch: bool,
     pdf_dir: Path | None,
     client: object | None,
     clock: object | None,
 ) -> bool:
-    """Read tips, fetch T-time PDFs, and print one coverage block per season.
+    """Read tips, optionally fetch T-time PDFs, and print one coverage block per season.
 
     The client and clock arguments exist so a test can pass a fake CDN
-    and a fake clock. The command-line path leaves both empty and uses
-    the real client, except ``--no-fetch``, which does not open one.
+    and a fake clock. The command-line path leaves both empty. A real
+    run opens the CDN client. ``--dry-run`` without ``--fetch``, and
+    ``--no-fetch``, do not open one.
     """
-    from app.backfill.injury_reports import format_coverage, run_injury_backfill
+    from app.backfill.injury_reports import (
+        _cache_only,
+        format_coverage,
+        run_injury_backfill,
+    )
     from app.services.injury_report_fetcher import SystemClock, build_client
     from app.services.injury_report_store import LocalInjuryReportStore
 
@@ -363,6 +374,7 @@ async def _run_injury_command(
                 client=http,  # type: ignore[arg-type]
                 dry_run=dry_run,
                 no_fetch=no_fetch,
+                fetch=fetch,
                 restart=restart,
                 league=league,
             )
@@ -370,7 +382,7 @@ async def _run_injury_command(
                 print(format_coverage(report), flush=True)
             return all(not report.paused for report in reports)
 
-        if no_fetch:
+        if _cache_only(dry_run=dry_run, no_fetch=no_fetch, fetch=fetch):
             return await _once(None)
         if client is not None:
             return await _once(client)
@@ -410,6 +422,10 @@ def main(
         help="injury reports: read the local PDF cache only; do not call the CDN",
     )
     parser.add_argument(
+        "--fetch", action="store_true",
+        help="with --dry-run for injury reports: download missing T PDFs; still write nothing",
+    )
+    parser.add_argument(
         "--pdf-dir", type=Path, default=None,
         help="injury report PDF cache (default INJURY_PDF_DIR, git-ignored)",
     )
@@ -426,10 +442,17 @@ def main(
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="print counts without writing rows; games/stats does not open a database",
+        help=(
+            "print counts without writing rows; games/stats does not open a database; "
+            "injury reports read the cache unless --fetch is set"
+        ),
     )
     parser.add_argument("--verbose", action="store_true", help="log every page")
     args = parser.parse_args(argv)
+    if args.fetch and not args.dry_run:
+        parser.error("--fetch is only allowed with --dry-run")
+    if args.fetch and args.no_fetch:
+        parser.error("--fetch cannot be combined with --no-fetch")
 
     if args.data == "injury_reports":
         from app.backfill.injury_reports import injury_season_list
@@ -478,7 +501,7 @@ def main(
             passed = asyncio.run(_run_injury_command(
                 dsn, seasons=seasons, restart=frozenset(args.restart_season),
                 league=args.league, dry_run=args.dry_run, no_fetch=args.no_fetch,
-                pdf_dir=args.pdf_dir, client=client, clock=clock,
+                fetch=args.fetch, pdf_dir=args.pdf_dir, client=client, clock=clock,
             ))
         elif args.data == "games_stats" and args.dry_run:
             asyncio.run(_preview(api_key, league=args.league, seasons=seasons, raw_dir=args.raw_dir))

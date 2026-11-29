@@ -8,16 +8,28 @@ and keeps one slot per distinct T URL. The run fetches those URLs through
 A finished game date is a ``.done`` file under the PDF cache. The
 checkpoint table cannot store a new ``data_type`` without a schema change,
 and the cache directory is already gitignored. ``--restart-season`` deletes
-that season's files. Cached PDFs and recorded 403s are still not requested
-again.
+that season's marker files only. It does not delete cached PDFs. A cached
+PDF hides a later change to that same report: the next run, including one
+started with ``--restart-season``, reads the file already on disk and does
+not ask the CDN again. Delete the PDF and its sidecar to pick up a new
+body.
 
-``--dry-run`` parses and writes nothing. ``--no-fetch`` reads the cache
-and does not call ``fetch_urls``.
+The markers live in the PDF cache, next to those files. Copying a cache
+that already has markers onto an empty database skips those dates, because
+the run trusts the marker and does not look for rows. Use
+``--restart-season`` or a clean cache when the database is new.
+
+``--dry-run`` reads whatever is already cached and does not call the CDN,
+does not write rows, ``source_refreshes``, markers, or new PDFs.
+``--dry-run --fetch`` is the coverage estimate: it downloads missing T
+files at one request per second and still writes no rows, refreshes, or
+markers. ``--no-fetch`` on a real run is cache only.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -242,15 +254,55 @@ def _done_path(root: Path, season: int, game_date: date) -> Path:
 
 
 def _is_done(root: Path, season: int, game_date: date) -> bool:
-    """True when a previous run finished this date."""
-    return _done_path(root, season, game_date).is_file()
+    """True when the marker file exists and can be read.
+
+    A zero-byte file still counts as finished. A file that cannot be
+    read does not, and that date is fetched again. The writer does not
+    publish an empty file.
+    """
+    path = _done_path(root, season, game_date)
+    if not path.is_file():
+        return False
+    try:
+        path.read_bytes()
+    except OSError:
+        return False
+    return True
 
 
-def _mark_done(root: Path, season: int, game_date: date) -> None:
-    """Record that this date's T slots are stored or known missing."""
+def _mark_done(
+    root: Path,
+    season: int,
+    game_date: date,
+    *,
+    games: int,
+    found: int,
+    missing: int,
+    failed: int,
+) -> None:
+    """Record that this date's T slots are stored or known missing.
+
+    The bytes go to a sibling temp file in the same directory, then
+    ``os.replace`` publishes them. The payload is counts only.
+    """
     path = _done_path(root, season, game_date)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("done\n", encoding="utf-8")
+    payload = (
+        f"season={season}\n"
+        f"date={game_date.isoformat()}\n"
+        f"games={games}\n"
+        f"found={found}\n"
+        f"missing={missing}\n"
+        f"failed={failed}\n"
+    ).encode("utf-8")
+    if not payload.strip():
+        raise RuntimeError("done marker payload is empty")
+    temporary = path.with_name(path.name + ".partial")
+    with temporary.open("wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
 
 
 def _reset_season(root: Path, season: int) -> None:
@@ -342,6 +394,15 @@ async def _count_stored(
     )
 
 
+def _cache_only(*, dry_run: bool, no_fetch: bool, fetch: bool) -> bool:
+    """True when this call must not open the CDN.
+
+    A real run with ``--no-fetch`` is cache only. ``--dry-run`` is cache
+    only unless ``--fetch`` is also set.
+    """
+    return no_fetch or (dry_run and not fetch)
+
+
 async def run_injury_season(
     conn: asyncpg.Connection,
     *,
@@ -352,14 +413,16 @@ async def run_injury_season(
     dry_run: bool,
     no_fetch: bool,
     restart: bool,
+    fetch: bool = False,
     league: str = "nba",
 ) -> SeasonCoverage:
     """Fetch, parse, and record one season of T-time reports.
 
     ``run_injury_season`` loads the games, skips dates that already have
-    a done file, and passes the remaining URLs to ``fetch_urls`` in one
-    call. ``no_fetch`` skips that call and reads the cache. ``dry_run``
-    parses through ``ingest_report`` and does not mark a date done.
+    a readable done file, and passes the remaining URLs to
+    ``fetch_urls`` in one call. ``no_fetch``, and ``dry_run`` without
+    ``fetch``, skip that call and read the cache. ``dry_run`` parses
+    through ``ingest_report`` and does not mark a date done.
     A paused fetch marks only the dates whose slots all settled before
     the pause.
 
@@ -368,10 +431,11 @@ async def run_injury_season(
         season: Start year.
         store: The gitignored PDF cache. Markers live under it.
         clock: Sleep and timestamps. Tests pass ``FakeClock``.
-        client: HTTP client. Required unless ``no_fetch`` is true.
+        client: HTTP client. Required when this call talks to the CDN.
         dry_run: Parse only. Write no rows and no marker.
         no_fetch: Do not call ``fetch_urls``.
-        restart: Delete this season's markers before the walk.
+        restart: Delete this season's markers before the walk. PDFs stay.
+        fetch: With ``dry_run``, download missing T files. Ignored otherwise.
         league: ``nba``.
 
     Returns:
@@ -387,14 +451,15 @@ async def run_injury_season(
         if _is_done(store.root, season, plan.game_date)
     }
     pending = [plan for plan in plans if plan.game_date not in done]
-    ordered = [] if no_fetch else _urls_for(pending)
+    cache_only = _cache_only(dry_run=dry_run, no_fetch=no_fetch, fetch=fetch)
+    ordered = [] if cache_only else _urls_for(pending)
 
     by_url: dict[str, FetchResult] = {}
     requests_made = 0
     paused = False
     pause_reason: str | None = None
 
-    if no_fetch:
+    if cache_only:
         for plan in plans:
             for slot in plan.slots:
                 cached = store.get(slot.url)
@@ -441,7 +506,7 @@ async def run_injury_season(
             continue
         counted[item.url] = _Counted("failed", 0, 0, 0, False)
 
-    if no_fetch:
+    if cache_only:
         for plan in plans:
             for slot in plan.slots:
                 if slot.url not in counted:
@@ -451,7 +516,25 @@ async def run_injury_season(
         for plan in pending:
             if not _settled(plan, by_url):
                 break
-            _mark_done(store.root, season, plan.game_date)
+            found = missing = failed = 0
+            for slot in plan.slots:
+                item = counted.get(slot.url)
+                kind = "not_attempted" if item is None else item.kind
+                if kind == "found":
+                    found += 1
+                elif kind == "missing":
+                    missing += 1
+                elif kind == "failed":
+                    failed += 1
+            _mark_done(
+                store.root,
+                season,
+                plan.game_date,
+                games=len(plan.games),
+                found=found,
+                missing=missing,
+                failed=failed,
+            )
 
     return _coverage(
         season,
@@ -574,6 +657,7 @@ async def run_injury_backfill(
     dry_run: bool,
     no_fetch: bool,
     restart: Collection[int],
+    fetch: bool = False,
     league: str = "nba",
 ) -> list[SeasonCoverage]:
     """Walk seasons in order. A pause stops the later seasons.
@@ -581,17 +665,20 @@ async def run_injury_backfill(
     When one season made an HTTP call, ``run_injury_backfill`` waits
     ``MIN_GAP_SECONDS`` before the next season's first call. The wait
     uses ``clock`` and is never shorter than the fetcher's own gap.
-    ``--no-fetch`` does not wait, because it does not call the CDN.
+    A cache-only call does not wait, because it does not call the CDN.
+    If a season pauses, the seasons after it are not started and make
+    no requests.
 
     Args:
         conn: An open connection.
         seasons: Start years, oldest first.
         store: Shared PDF cache.
         clock: Shared clock so the gap spans seasons.
-        client: Shared client. None only when ``no_fetch`` is true.
+        client: Shared client. None only when this call does not fetch.
         dry_run: Forwarded to each season.
         no_fetch: Forwarded to each season.
         restart: Seasons whose marker files are deleted first.
+        fetch: With ``dry_run``, download missing T files.
         league: ``nba``.
 
     Returns:
@@ -599,8 +686,9 @@ async def run_injury_backfill(
     """
     reports: list[SeasonCoverage] = []
     previous_requests = 0
+    cache_only = _cache_only(dry_run=dry_run, no_fetch=no_fetch, fetch=fetch)
     for season in seasons:
-        if previous_requests > 0 and not no_fetch:
+        if previous_requests > 0 and not cache_only:
             await clock.sleep(MIN_GAP_SECONDS)
         report = await run_injury_season(
             conn,
@@ -611,6 +699,7 @@ async def run_injury_backfill(
             dry_run=dry_run,
             no_fetch=no_fetch,
             restart=season in restart,
+            fetch=fetch,
             league=league,
         )
         reports.append(report)

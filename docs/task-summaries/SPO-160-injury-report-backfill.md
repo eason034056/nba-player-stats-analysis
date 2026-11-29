@@ -19,24 +19,27 @@ injury_season_list(flags, positional, restart) -> list[int]
 plan_dates(games) -> tuple[DatePlan, ...]
 
 run_injury_season(conn, *, season, store, clock, client,
-                  dry_run, no_fetch, restart) -> SeasonCoverage
+                  dry_run, no_fetch, restart, fetch=False) -> SeasonCoverage
 
 run_injury_backfill(conn, *, seasons, ...) -> list[SeasonCoverage]
     # sleeps MIN_GAP_SECONDS before the next season when the previous
-    # season made an HTTP call
+    # season made an HTTP call. A pause does not start the next season.
 
 format_coverage(report) -> str             # counts only, no player names
 ```
 
-A finished game date is a file `INJURY_PDF_DIR/_checkpoints/injury_reports/<season>/<YYYY-MM-DD>.done`. The checkpoint table's `data_type` check does not allow a new value, and widening it would be a schema change. The cache directory is already gitignored. `--restart-season` deletes that season's files. A date is marked done only when every T slot is a stored PDF or a recorded 403, and only when this is not a dry run. A pause does not mark the date that stopped, and it does not mark later dates.
+A finished game date is a file `INJURY_PDF_DIR/_checkpoints/injury_reports/<season>/<YYYY-MM-DD>.done`. The checkpoint table's `data_type` check does not allow a new value, and widening it would be a schema change. The cache directory is already gitignored. `--restart-season` deletes that season's marker files only. It does not delete cached PDFs, so a cached PDF hides a later upstream change to that report even after a restart. Delete the PDF and its sidecar to read the new body. A date is marked done only when every T slot is a stored PDF or a recorded 403, and only when this is not a dry run. The marker is written to a temp file in the same directory and published with `os.replace`. The payload is non-empty counts (season, date, games, found, missing, failed) and has no player name. A marker that cannot be read does not count as done. A zero-byte file still does: the QA check that plants an empty marker expects that date to be skipped, and that check was not one of the two to flip. The writer never publishes an empty file. A pause does not mark the date that stopped, and it does not mark later dates. It also does not start the next season.
 
-`--dry-run` fetches (unless `--no-fetch`) and parses, then calls `ingest_report(..., dry_run=True)`. It writes no injury rows, no `source_refreshes` row, and no done file. `--no-fetch` does not call `fetch_urls`.
+The markers live in the PDF cache. Copying a cache that already contains markers onto an empty database skips those dates. Use `--restart-season` or a clean cache for a new database.
+
+`--dry-run` alone reads the cache, like `--no-fetch`. It makes no HTTP request and writes no injury rows, no `source_refreshes` row, no marker, and no new PDF. `--dry-run --fetch` downloads missing T files at one request per second and still writes none of those. `--fetch` without `--dry-run`, and `--fetch` with `--no-fetch`, are argparse errors. `--no-fetch` on a real run is still cache only.
 
 The command stays `python -m app.backfill --data injury_reports` because that command already reads the DSN from an environment variable and masks it. A second script would copy that.
 
 ```text
 python -m app.backfill --data injury_reports --season 2024 2025 --dsn-env DATABASE_URL
-python -m app.backfill --data injury_reports --dry-run --no-fetch --dsn-env DATABASE_URL
+python -m app.backfill --data injury_reports --dry-run --dsn-env DATABASE_URL
+python -m app.backfill --data injury_reports --dry-run --fetch --dsn-env DATABASE_URL
 python -m app.backfill --data injury_reports --restart-season 2024 --dsn-env DATABASE_URL
 ```
 
@@ -53,7 +56,7 @@ There is no new HTTP route. No official PDF, parsed real row, or missing-date li
 | Area | Files | Change |
 |---|---|---|
 | Backfill | `backend/app/backfill/injury_reports.py` | Plan, fetch, ingest, coverage, done-date files |
-| CLI | `backend/app/backfill/cli.py`, `__init__.py` | `--data injury_reports`, `--season`, `--no-fetch`, `--pdf-dir` |
+| CLI | `backend/app/backfill/cli.py`, `__init__.py` | `--data injury_reports`, `--season`, `--no-fetch`, `--fetch`, `--pdf-dir` |
 | Ignore | `.gitignore` | Note that done-date files live inside `nba-injury-pdf/` |
 | Tests | `backend/tests/test_spo160_injury_report_backfill.py` | Acceptance tests, synthetic PDFs, fake transport |
 | Docs | this file | Sketch, runbook, mutations |
@@ -79,7 +82,13 @@ From `backend`, with `DATABASE_URL` set to the database he has approved:
 python -m app.backfill --data injury_reports --dry-run --dsn-env DATABASE_URL
 ```
 
-That is the real dry-run coverage estimate. It reads tips, fetches uncached T files at one request per second, parses, writes no rows, and prints the counts. It does write PDFs under `INJURY_PDF_DIR` (default `/workspace/nba-injury-pdf`). Add `--no-fetch` to print coverage from files already cached, with zero CDN calls. Add `--season 2024-25` to walk one season. Add `--restart-season 2024` to clear that season's done files and walk the dates again; cached files are still not downloaded.
+That reads tips and prints counts from files already cached. It does not call the CDN and it does not write rows, refresh rows, markers, or new PDFs.
+
+```text
+python -m app.backfill --data injury_reports --dry-run --fetch --dsn-env DATABASE_URL
+```
+
+That is the coverage estimate that talks to the CDN. It reads tips, fetches uncached T files at one request per second, parses, writes no rows, and prints the counts. It does write PDFs under `INJURY_PDF_DIR` (default `/workspace/nba-injury-pdf`). Add `--season 2024-25` to walk one season. Add `--restart-season 2024` to clear that season's done files and walk the dates again; cached PDFs are still not downloaded, so a restart does not reveal an upstream edit of a file that is already cached. Copying a cache that includes `.done` markers onto an empty database skips those dates; use `--restart-season` or a clean cache for a new database.
 
 Expected size, from the research plan: about 650 to 820 requests per season when the cache is empty. At one request per second that is about 11 to 14 minutes of waiting per season, longer only when a download itself takes more than one second (the next wait does not stack on top of a download that already lasted that long). Two default seasons are about 22 to 28 minutes the first time. A second run is 0 requests and 0 new rows.
 
@@ -139,3 +148,34 @@ Each edit was restored. `tests/test_spo160_injury_report_backfill.py` then passe
 - **D. Fix root causes.** After the first green library tests, the CLI still fell through into the opening backfill and raised `ValueError: unknown backfill data 'injury_reports'`. That branch is now `elif`, so an injury run does not call the opening walker. Tests were not weakened.
 - **E. Blast radius.** The table above. Full suite: 2091 passed, 17 skipped, 4 xfailed, 0 failed.
 - **F. Prove it.** The same full suite on the throwaway server, the two coverage reports above, and the three mutations. Each mutation was restored before the full suite.
+
+## QA round 1
+
+Review at `00b652b`. One new commit on the same branch. The fetcher, scheduler, settings, and migrations are still untouched.
+
+- **M1.** CDN statuses, header maps, and bodies in `test_spo160_injury_report_backfill.py` load through `_cdn(meta_name, status=None)` from `tests/fixtures/nba_injury_cdn`. Reportlab PDFs stay. `test_cdn_responses_come_from_fixtures` fails if a 403 body or a header map is typed in that module. Nothing under `nba_injury_cdn` was edited. The QA patch's own fixtures under `tests/fixtures/spo160_qa` are unchanged.
+- **SF1.** `--dry-run` alone makes zero HTTP requests and writes no rows, no `source_refreshes`, no `.done` file, and no new PDF. It reports from the cache, the same as `--no-fetch`. `--dry-run --fetch` downloads missing T files at one request per second and still writes none of those. `--fetch` without `--dry-run`, and `--fetch` together with `--no-fetch`, exit non-zero from argparse. `--no-fetch` on a real run is still cache only.
+- **SF2.** `_mark_done` writes a sibling temp file, then `os.replace`. The payload is non-empty counts and has no player name. A marker that cannot be read does not count as done. A zero-byte file still does. `test_empty_done_file_is_treated_as_finished` is one of the 14 checks that were not flipped, and it plants an empty marker and expects that date to be skipped. Treating empty as not done made that check fail, so the code keeps the pinned behavior. The writer still never publishes an empty file.
+- **SF3.** The module docstring and this file say that a cached PDF hides a later upstream change even after `--restart-season` (restart clears markers only), and that copying a cache that already has markers onto an empty database skips those dates.
+- **Pause.** A pause in season 1 does not start season 2, so season 2 makes no requests. `test_pause_in_the_first_season_makes_no_requests_in_the_second` covers that, and the QA file covers the same stop for 429, 500, and an HTML 403.
+
+### Counts
+
+Throwaway PostgreSQL 16 on `127.0.0.1:5441`. Not port 5434.
+
+- `pytest tests/test_spo160_injury_report_backfill.py tests/test_spo160_qa_review.py` — 38 passed (22 in the original module, 16 in the QA module).
+- Full backend suite: `pytest -q` — **2114 passed, 17 skipped, 4 xfailed, 0 failed**.
+- `ruff check` with the CI selection `E9,F63,F7,F82` on the edited Python files — all checks passed.
+
+### Mutations
+
+Each edit was restored before the full suite.
+
+1. **Hand-typed 403 put back.** `test_cdn_responses_come_from_fixtures` failed: `AssertionError: XML_403`.
+2. **Dry-run fetches again.** `_cache_only` ignored `--dry-run`. `test_dry_run_writes_zero_rows_and_prints_coverage` failed (`assert 3 == 0`) and `test_dry_run_makes_no_requests_and_writes_no_rows_refreshes_or_markers` failed because the transport saw the T URL.
+3. **Non-atomic empty marker.** `_mark_done` used `write_text("")` and did not call `os.replace`. `test_done_marker_write_is_temp_then_rename` failed, and `test_done_marker_payload_is_non_empty_and_has_no_player_name` failed on an empty payload.
+4. **No stop after a pause.** The next season started. `test_pause_in_the_first_season_makes_no_requests_in_the_second` failed (`assert 2 == 1`), and `test_html_403_pauses_on_the_first_response` failed the same way.
+
+### Blast radius
+
+`injury_report_fetcher.py`, `scheduler.py`, settings, and the migrations are not in the diff. Games, stats, and opening backfill tests are in the full suite above and passed.

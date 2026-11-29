@@ -8,6 +8,7 @@ database from DATABASE_URL (throwaway, port 5441 in this run).
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import sys
@@ -42,6 +43,7 @@ from app.services.injury_report_store import LocalInjuryReportStore
 
 TODAY = date(2026, 11, 29)
 PLAYER = "Zzebrafi, Quinn"
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "nba_injury_cdn"
 DATE_X = 40
 TIME_X = 140
 MATCH_X = 250
@@ -98,7 +100,35 @@ def _bad_pdf() -> bytes:
 GOOD = _pdf("01/15/24 05:30 PM", not_yet=True)
 OTHER = _pdf("01/16/24 06:30 PM", not_yet=False)
 BAD = _bad_pdf()
-XML_403 = b"<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"
+
+
+def _load(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _cdn(meta_name: str, *, status: int | None = None) -> httpx.Response:
+    """One CDN response from ``fixtures/nba_injury_cdn``.
+
+    Headers and the body come from that directory. ``status`` replaces
+    the recorded status when a test retries 429 or 5xx with the
+    text/plain body.
+    """
+    meta = _load(meta_name)
+    body_name = meta.get("body_file") or meta.get("replay_body")
+    if not isinstance(body_name, str):
+        raise AssertionError(f"{meta_name} has no body file")
+    copied: dict[str, str] = {}
+    for key, value in meta["headers"].items():
+        copied[str(key)] = str(value)
+    code = int(meta["status"] if status is None else status)
+    body = (FIXTURES / body_name).read_bytes()
+    return httpx.Response(code, headers=copied, content=body)
+
+
+def _pdf_response(body: bytes) -> httpx.Response:
+    """Recorded 200 headers, with a reportlab body in place of the stand-in bytes."""
+    recorded = _cdn("existing.meta.json")
+    return httpx.Response(recorded.status_code, headers=dict(recorded.headers), content=body)
 
 
 class RecordingTransport(httpx.AsyncBaseTransport):
@@ -123,22 +153,34 @@ def _client(handler, clock: FakeClock) -> tuple[httpx.AsyncClient, RecordingTran
     return httpx.AsyncClient(transport=transport), transport
 
 
-def _response(status: int, body: bytes, content_type: str) -> httpx.Response:
-    headers = {"content-type": content_type}
-    if status == 200:
-        headers["last-modified"] = "Thu, 14 Nov 2024 21:00:00 GMT"
-    return httpx.Response(status, headers=headers, content=body)
-
-
-def _by_name(bodies: dict[str, tuple[int, bytes, str]]):
-    """Map a filename to one fixed response. Unknown names are XML 403s."""
+def _by_name(pdfs: dict[str, bytes]):
+    """Map a filename to a reportlab PDF. Any other name is the recorded XML 403."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         name = str(request.url).rsplit("/", 1)[-1]
-        status, body, content_type = bodies.get(name, (403, XML_403, "application/xml"))
-        return _response(status, body, content_type)
+        body = pdfs.get(name)
+        if body is None:
+            return _cdn("missing.meta.json")
+        return _pdf_response(body)
 
     return handler
+
+
+def test_cdn_responses_come_from_fixtures() -> None:
+    """This module does not type a CDN status, header map, or body inline."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    for needle in (
+        "headers" + "={",
+        "headers " + "= {",
+        "content=" + "b" + '"',
+        "content=" + "b" + "'",
+        '{"' + "Content-Type" + '"',
+        "XML_" + "403",
+        "Access" + "Denied",
+        "application/" + "xml",
+        "slow " + "down",
+    ):
+        assert needle not in source, needle
 
 
 async def _prepare(conn: asyncpg.Connection, games: list[tuple]) -> None:
@@ -266,7 +308,7 @@ async def test_only_decision_time_urls_are_requested(
     skipped = _expected_urls([TIP_SKIP])
     assert skipped.isdisjoint(expected)
 
-    bodies = { _filename(url): (200, GOOD, "application/pdf") for url in expected }
+    bodies = {_filename(url): GOOD for url in expected}
     clock = FakeClock()
     client, transport = _client(_by_name(bodies), clock)
     report = await run_injury_season(
@@ -302,7 +344,7 @@ async def test_request_gap_is_at_least_one_second_across_the_run(
     assert len(expected) == 2
     clock = FakeClock()
     client, transport = _client(
-        _by_name({_filename(url): (200, GOOD, "application/pdf") for url in expected}),
+        _by_name({_filename(url): GOOD for url in expected}),
         clock,
     )
     await run_injury_backfill(
@@ -332,10 +374,10 @@ async def test_coverage_counts_found_missing_bad_pdf_and_not_yet_submitted(
     missing_name = slots_for_tips([TIP_B])[0].filename
     failed_name = slots_for_tips([TIP_C])[0].filename
     bodies = {
-        found_name: (200, GOOD, "application/pdf"),
-        missing_name: (403, XML_403, "application/xml"),
-        failed_name: (200, BAD, "application/pdf"),
+        found_name: GOOD,
+        failed_name: BAD,
     }
+    assert missing_name not in bodies
     clock = FakeClock()
     client, _transport = _client(_by_name(bodies), clock)
     caplog.set_level(logging.DEBUG, logger="app.backfill")
@@ -379,7 +421,7 @@ async def test_rerun_writes_zero_rows_and_makes_zero_requests(
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), TIP_A, False)])
     url = slots_for_tips([TIP_A])[0]
     clock = FakeClock()
-    client, transport = _client(_by_name({url.filename: (200, GOOD, "application/pdf")}), clock)
+    client, transport = _client(_by_name({url.filename: GOOD}), clock)
     store = _store(tmp_path)
     first = await run_injury_season(
         scratch_conn, season=2024, store=store, clock=clock, client=client,
@@ -430,8 +472,8 @@ async def test_resume_skips_done_dates(
     def handler(request: httpx.Request) -> httpx.Response:
         name = str(request.url).rsplit("/", 1)[-1]
         if name == first_name:
-            return _response(200, GOOD, "application/pdf")
-        return _response(429, b"slow down", "text/plain")
+            return _pdf_response(GOOD)
+        return _cdn("text_plain.meta.json", status=429)
 
     client, transport = _client(handler, clock)
     store = _store(tmp_path)
@@ -455,7 +497,7 @@ async def test_resume_skips_done_dates(
     monkeypatch.setattr("app.backfill.injury_reports.fetch_urls", spy)
     clock2 = FakeClock()
     client2, transport2 = _client(
-        _by_name({slot.filename: (200, OTHER, "application/pdf") for slot in urls}),
+        _by_name({slot.filename: OTHER for slot in urls}),
         clock2,
     )
     second = await run_injury_season(
@@ -474,31 +516,38 @@ async def test_resume_skips_done_dates(
 async def test_dry_run_writes_zero_rows_and_prints_coverage(
     scratch_conn: asyncpg.Connection, tmp_path: Path
 ) -> None:
-    """Dry-run fetches and parses. The row counts stay 0. The exit code is not the proof."""
+    """Dry-run alone does not call the CDN and does not change the cache."""
     await _prepare(scratch_conn, _mix_games())
     before = await _counts(scratch_conn)
-    bodies = {
-        slots_for_tips([TIP_A])[0].filename: (200, GOOD, "application/pdf"),
-        slots_for_tips([TIP_B])[0].filename: (403, XML_403, "application/xml"),
-        slots_for_tips([TIP_C])[0].filename: (200, BAD, "application/pdf"),
-    }
     clock = FakeClock()
-    client, transport = _client(_by_name(bodies), clock)
+    client, transport = _client(_by_name({}), clock)
     store = _store(tmp_path)
+    store.root.mkdir()
+    sentinel = store.root / "keep.txt"
+    sentinel.write_text("same\n", encoding="utf-8")
+    snapshot = {
+        path.relative_to(store.root): path.read_bytes()
+        for path in store.root.rglob("*")
+        if path.is_file()
+    }
     report = await run_injury_season(
         scratch_conn, season=2024, store=store, clock=clock, client=client,
         dry_run=True, no_fetch=False, restart=False,
     )
     text = format_coverage(report)
+    after = {
+        path.relative_to(store.root): path.read_bytes()
+        for path in store.root.rglob("*")
+        if path.is_file()
+    }
     assert await _counts(scratch_conn) == before == (0, 0)
     assert report.rows_written == 0
-    assert report.rows_parsed == 2
-    assert report.found == 1
-    assert report.missing == 1
-    assert report.failed == 1
+    assert report.rows_parsed == 0
+    assert report.requests_made == 0
     assert "match_rate=not wired" in text
-    assert transport.urls
+    assert transport.urls == []
     assert _done_files(store) == []
+    assert snapshot == after
 
 
 @pytest.mark.asyncio
@@ -509,11 +558,11 @@ async def test_no_fetch_makes_zero_requests(
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), TIP_A, False)])
     url = slots_for_tips([TIP_A])[0]
     clock = FakeClock()
-    client, transport = _client(_by_name({url.filename: (200, GOOD, "application/pdf")}), clock)
+    client, transport = _client(_by_name({url.filename: GOOD}), clock)
     store = _store(tmp_path)
     await run_injury_season(
         scratch_conn, season=2024, store=store, clock=clock, client=client,
-        dry_run=True, no_fetch=False, restart=False,
+        dry_run=True, no_fetch=False, fetch=True, restart=False,
     )
     assert transport.urls == [url.url]
     clock2 = FakeClock()
@@ -556,7 +605,7 @@ async def test_block_pauses_and_does_not_speed_up(
     clock = FakeClock()
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return _response(429, b"slow down", "text/plain")
+        return _cdn("text_plain.meta.json", status=429)
 
     client, transport = _client(handler, clock)
     report = await run_injury_season(
@@ -591,7 +640,7 @@ async def test_catalog_is_not_passed(
 
     monkeypatch.setattr("app.backfill.injury_reports.ingest_report", spy)
     clock = FakeClock()
-    client, _transport = _client(_by_name({url.filename: (200, GOOD, "application/pdf")}), clock)
+    client, _transport = _client(_by_name({url.filename: GOOD}), clock)
     await run_injury_season(
         scratch_conn, season=2024, store=_store(tmp_path), clock=clock, client=client,
         dry_run=False, no_fetch=False, restart=False,
@@ -608,7 +657,7 @@ async def test_restart_walks_dates_again_without_new_http(
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), TIP_A, False)])
     url = slots_for_tips([TIP_A])[0]
     clock = FakeClock()
-    client, transport = _client(_by_name({url.filename: (200, GOOD, "application/pdf")}), clock)
+    client, transport = _client(_by_name({url.filename: GOOD}), clock)
     store = _store(tmp_path)
     await run_injury_season(
         scratch_conn, season=2024, store=store, clock=clock, client=client,
@@ -698,7 +747,7 @@ def test_cli_twice_prints_coverage_and_writes_zero_on_the_rerun(
         asyncio.run(_seed())
         url = slots_for_tips([TIP_A])[0]
         clock = FakeClock()
-        client, transport = _client(_by_name({url.filename: (200, GOOD, "application/pdf")}), clock)
+        client, transport = _client(_by_name({url.filename: GOOD}), clock)
         args = [
             "--data", "injury_reports", "--season", "2024",
             "--dsn-env", "SPO160_DSN", "--pdf-dir", str(tmp_path / "pdfs"),
@@ -719,6 +768,207 @@ def test_cli_twice_prints_coverage_and_writes_zero_on_the_rerun(
         assert "match_rate=not wired" in second_text
         assert PLAYER.split(",")[0] not in first_text + second_text
         assert len(transport.urls) == 1
+    finally:
+        async def _drop() -> None:
+            conn = await asyncpg.connect(admin)
+            await conn.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+            await conn.close()
+
+        asyncio.run(_drop())
+
+
+@pytest.mark.asyncio
+async def test_dry_run_fetch_requests_only_the_decision_time_urls(
+    scratch_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """--dry-run --fetch downloads the T files and writes no rows, refreshes, or markers."""
+    await _prepare(scratch_conn, _mix_games())
+    before = await _counts(scratch_conn)
+    tips = [TIP_A, TIP_B, TIP_C]
+    expected = _expected_urls(tips)
+    bodies = {_filename(url): GOOD for url in expected}
+    clock = FakeClock()
+    client, transport = _client(_by_name(bodies), clock)
+    store = _store(tmp_path)
+    report = await run_injury_season(
+        scratch_conn, season=2024, store=store, clock=clock, client=client,
+        dry_run=True, no_fetch=False, fetch=True, restart=False,
+    )
+    assert set(transport.urls) == expected
+    assert len(transport.urls) == len(expected)
+    assert report.rows_written == 0
+    assert report.rows_parsed == 6
+    assert await _counts(scratch_conn) == before == (0, 0)
+    assert _done_files(store) == []
+    assert list(store.root.rglob("*.pdf"))
+
+
+@pytest.mark.asyncio
+async def test_pause_in_the_first_season_makes_no_requests_in_the_second(
+    scratch_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """A pause while season 2024 is fetching does not start season 2025."""
+    await _prepare(
+        scratch_conn,
+        [
+            (1, 2024, date(2024, 11, 14), TIP_A, False),
+            (2, 2025, date(2025, 12, 23), TIP_LATER, False),
+        ],
+    )
+    later = slots_for_tips([TIP_LATER])[0].url
+    clock = FakeClock()
+    client, transport = _client(lambda _request: _cdn("html_403.meta.json"), clock)
+    reports = await run_injury_backfill(
+        scratch_conn,
+        seasons=[2024, 2025],
+        store=_store(tmp_path),
+        clock=clock,
+        client=client,
+        dry_run=False,
+        no_fetch=False,
+        restart=frozenset(),
+    )
+    assert len(reports) == 1
+    assert reports[0].season == 2024
+    assert reports[0].paused is True
+    assert transport.urls
+    assert later not in transport.urls
+
+
+@pytest.mark.asyncio
+async def test_done_marker_payload_is_non_empty_and_has_no_player_name(
+    scratch_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """A finished date leaves a non-empty marker of counts, published by os.replace."""
+    await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), TIP_A, False)])
+    url = slots_for_tips([TIP_A])[0]
+    clock = FakeClock()
+    client, _transport = _client(_by_name({url.filename: GOOD}), clock)
+    store = _store(tmp_path)
+    await run_injury_season(
+        scratch_conn, season=2024, store=store, clock=clock, client=client,
+        dry_run=False, no_fetch=False, restart=False,
+    )
+    markers = _done_files(store)
+    assert [path.name for path in markers] == ["2024-11-14.done"]
+    payload = markers[0].read_text(encoding="utf-8")
+    assert payload.strip()
+    assert "season=2024" in payload
+    assert "date=2024-11-14" in payload
+    assert "games=1" in payload
+    assert PLAYER not in payload
+    assert not list(markers[0].parent.glob("*.partial"))
+
+
+def test_unreadable_done_marker_is_not_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A marker that cannot be read is not done. A zero-byte file still is."""
+    from app.backfill.injury_reports import _done_path, _is_done
+
+    day = date(2024, 11, 14)
+    path = _done_path(tmp_path, 2024, day)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"")
+    assert _is_done(tmp_path, 2024, day) is True
+    path.write_bytes(b"season=2024\ndate=2024-11-14\n")
+    assert _is_done(tmp_path, 2024, day) is True
+
+    def unreadable(self: Path) -> bytes:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    assert _is_done(tmp_path, 2024, day) is False
+
+
+def test_cli_rejects_contradictory_fetch_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    """--fetch without --dry-run, and --fetch with --no-fetch, exit non-zero."""
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["--data", "injury_reports", "--fetch", "--season", "2024"], today=TODAY)
+    assert caught.value.code not in (0, None)
+    assert "--fetch is only allowed with --dry-run" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as caught:
+        cli.main(
+            [
+                "--data", "injury_reports", "--dry-run", "--fetch", "--no-fetch",
+                "--season", "2024",
+            ],
+            today=TODAY,
+        )
+    assert caught.value.code not in (0, None)
+    assert "--fetch cannot be combined with --no-fetch" in capsys.readouterr().err
+
+
+def test_cli_dry_run_alone_does_not_fetch_and_dry_run_fetch_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command wires --dry-run to zero requests and --dry-run --fetch to the T URL."""
+    import asyncio
+
+    admin = os.environ["DATABASE_URL"]
+    name = f"spo160_{uuid.uuid4().hex[:8]}"
+
+    async def _create() -> str:
+        conn = await asyncpg.connect(admin)
+        await conn.execute(f'CREATE DATABASE "{name}"')
+        await conn.close()
+        return _with_database(admin, name)
+
+    dsn = asyncio.run(_create())
+    monkeypatch.setenv("SPO160_DSN", dsn)
+    try:
+        async def _seed() -> None:
+            conn = await asyncpg.connect(dsn)
+            await _prepare(conn, [(1, 2024, date(2024, 11, 14), TIP_A, False)])
+            await conn.close()
+
+        asyncio.run(_seed())
+        pdf_dir = tmp_path / "pdfs"
+        pdf_dir.mkdir()
+        keep = pdf_dir / "keep.txt"
+        keep.write_text("same\n", encoding="utf-8")
+        snapshot = {keep.name: keep.read_bytes()}
+
+        def opened(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("dry-run opened the CDN")
+
+        monkeypatch.setattr("app.services.injury_report_fetcher.build_client", opened)
+        quiet = cli.main(
+            [
+                "--data", "injury_reports", "--season", "2024", "--dry-run",
+                "--dsn-env", "SPO160_DSN", "--pdf-dir", str(pdf_dir),
+            ],
+            today=TODAY,
+        )
+        assert quiet == 0
+        assert {path.name: path.read_bytes() for path in pdf_dir.rglob("*") if path.is_file()} == snapshot
+
+        url = slots_for_tips([TIP_A])[0]
+        clock = FakeClock()
+        client, transport = _client(_by_name({url.filename: GOOD}), clock)
+        fetched = cli.main(
+            [
+                "--data", "injury_reports", "--season", "2024", "--dry-run", "--fetch",
+                "--dsn-env", "SPO160_DSN", "--pdf-dir", str(pdf_dir),
+            ],
+            today=TODAY,
+            client=client,
+            clock=clock,
+        )
+        text = capsys.readouterr().out
+        assert fetched == 0
+        assert transport.urls == [url.url]
+        assert "rows_written=0" in text
+        assert _done_files(LocalInjuryReportStore(pdf_dir)) == []
+
+        async def _still_empty() -> tuple[int, int]:
+            conn = await asyncpg.connect(dsn)
+            counts = await _counts(conn)
+            await conn.close()
+            return counts
+
+        assert asyncio.run(_still_empty()) == (0, 0)
     finally:
         async def _drop() -> None:
             conn = await asyncpg.connect(admin)

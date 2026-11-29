@@ -1,0 +1,8 @@
+{
+  "synthetic": true,
+  "status": 403,
+  "body_file": "block.html",
+  "headers": {
+    "content-type": "text/html"
+  }
+}
