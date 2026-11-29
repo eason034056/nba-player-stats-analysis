@@ -328,20 +328,24 @@ async def test_done_marker_is_absent_until_ingest_returns(
 
 
 @pytest.mark.asyncio
-async def test_empty_done_file_is_treated_as_finished(
+async def test_empty_done_file_is_not_treated_as_finished(
     scratch_conn: asyncpg.Connection, tmp_path: Path
 ) -> None:
-    """is_file is the whole check, so a truncated marker skips the date."""
+    """A zero-byte marker is ignored. The date is ingested again and writes 0 rows."""
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), TIP_A, False)])
     store = LocalInjuryReportStore(tmp_path / "pdfs")
+    handler = _by_filename({_filename(TIP_A): "pdf_out.meta.json"})
+    first, _transport, _clock = await _run(scratch_conn, store, handler)
+    assert first.rows_written == 2
+    before = await scratch_conn.fetchval("SELECT count(*) FROM nba_injury_report_rows")
     path = injury_reports._done_path(store.root, 2024, date(2024, 11, 14))
-    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"")
-    _report, transport, _clock = await _run(
-        scratch_conn, store, _by_filename({_filename(TIP_A): "pdf_out.meta.json"})
-    )
-    assert transport.urls == []
-    assert await scratch_conn.fetchval("SELECT count(*) FROM nba_injury_report_rows") == 0
+    again, _transport, _clock = await _run(scratch_conn, store, handler)
+    assert again.ingest_calls > 0
+    assert again.rows_written == 0
+    assert await scratch_conn.fetchval("SELECT count(*) FROM nba_injury_report_rows") == before
+    rewritten = path.read_bytes()
+    assert len(rewritten) > 0
 
 
 @pytest.mark.asyncio

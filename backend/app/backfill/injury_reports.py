@@ -254,20 +254,20 @@ def _done_path(root: Path, season: int, game_date: date) -> Path:
 
 
 def _is_done(root: Path, season: int, game_date: date) -> bool:
-    """True when the marker file exists and can be read.
+    """True when the marker file exists, can be read, and is not empty.
 
-    A zero-byte file still counts as finished. A file that cannot be
-    read does not, and that date is fetched again. The writer does not
-    publish an empty file.
+    A zero-byte file is not finished, the same as a file that cannot be
+    read. That date is fetched again. The writer does not publish an
+    empty file.
     """
     path = _done_path(root, season, game_date)
     if not path.is_file():
         return False
     try:
-        path.read_bytes()
+        payload = path.read_bytes()
     except OSError:
         return False
-    return True
+    return len(payload) > 0
 
 
 def _mark_done(
@@ -419,7 +419,7 @@ async def run_injury_season(
     """Fetch, parse, and record one season of T-time reports.
 
     ``run_injury_season`` loads the games, skips dates that already have
-    a readable done file, and passes the remaining URLs to
+    a non-empty done file, and passes the remaining URLs to
     ``fetch_urls`` in one call. ``no_fetch``, and ``dry_run`` without
     ``fetch``, skip that call and read the cache. ``dry_run`` parses
     through ``ingest_report`` and does not mark a date done.

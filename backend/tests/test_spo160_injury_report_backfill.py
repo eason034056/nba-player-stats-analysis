@@ -863,14 +863,14 @@ async def test_done_marker_payload_is_non_empty_and_has_no_player_name(
 def test_unreadable_done_marker_is_not_finished(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A marker that cannot be read is not done. A zero-byte file still is."""
+    """A zero-byte marker is not done, and neither is one that cannot be read."""
     from app.backfill.injury_reports import _done_path, _is_done
 
     day = date(2024, 11, 14)
     path = _done_path(tmp_path, 2024, day)
     path.parent.mkdir(parents=True)
     path.write_bytes(b"")
-    assert _is_done(tmp_path, 2024, day) is True
+    assert _is_done(tmp_path, 2024, day) is False
     path.write_bytes(b"season=2024\ndate=2024-11-14\n")
     assert _is_done(tmp_path, 2024, day) is True
 
