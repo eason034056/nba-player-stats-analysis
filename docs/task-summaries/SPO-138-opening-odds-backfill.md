@@ -201,3 +201,16 @@ Both edits were restored. The same two tests then passed.
 ## What this run did not do
 
 No live BDL call. No database wipe. No prod or RDS connection. No lineups backfill. No 138k or ML change. The scheduler does not call the new modes.
+
+## Follow-up
+
+QA review 6094834986. No change to backfill behavior. `schema_migrations` stores a version and `applied_at` only. `app/migrations/runner.py` applies a file when that version is absent. It does not checksum file contents, so a comment edit in `002_bdl_core.sql` is not re-run on a database that already applied version `002`. The SQL statements in that file are unchanged. The comment now says `ON CONFLICT DO NOTHING` keeps the first stored row.
+
+`tests/test_spo138_qa_pr138.py` adds 8 tests. They passed on the unchanged writer. `test_dry_run_writes_no_rows` now asserts `game_odds_snapshots` is 0, `player_prop_snapshots` is 0, and `opening_odds` / `opening_props` checkpoints are 0, before it looks at the exit code.
+
+Full suite on Postgres 16 at `127.0.0.1:5441`, `DATABASE_URL` set to that server: **2084 passed, 17 skipped, 4 xfailed, 0 failed.**
+
+Mutations, both restored, then the same tests passed:
+
+1. e-split: `write_opening_odds_page` committed `_move_checkpoint` in a transaction, then ran the insert in a later transaction. `test_insert_failure_leaves_no_rows_and_no_checkpoint` failed at the checkpoint count: `assert 1 == 0`. The odds table stayed at 0. The earlier checkpoint was the row that remained.
+2. Dry-run write: the opening `--dry-run` branch called `_run_opening`. `test_dry_run_writes_no_rows` failed at `assert odds == 0` with `assert 8 == 0`. That is the count assert, and the command had still returned 0.
