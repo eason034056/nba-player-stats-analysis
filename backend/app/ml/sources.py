@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from app.ml.placeholder_openers import placeholder_opener_admitted
+
 PRIOR_DATE = "prior_date"
 TIMESTAMP = "timestamp"
 FEATURE = "feature"
@@ -204,6 +206,10 @@ def opening_game_odds_visible(
     snapshot_kind: str,
     snapshot_at: datetime | None,
     as_of: datetime | None,
+    admit_placeholder_openers: bool = False,
+    tip: datetime | None = None,
+    game_date: date | None = None,
+    placeholder_era_before: date | None = None,
 ) -> bool:
     """Return whether one ``game_odds_snapshots`` row may be a feature at T.
 
@@ -218,19 +224,47 @@ def opening_game_odds_visible(
     the tip is NULL). This function does not subtract hours and does not
     build a second cutoff.
 
+    ``admit_placeholder_openers`` defaults to false. False ignores ``tip``,
+    ``game_date``, and ``placeholder_era_before`` and returns the comparison
+    above. True also keeps an opening row that
+    :func:`app.ml.placeholder_openers.placeholder_opener_admitted` accepts:
+    ``snapshot_at`` equals ``tip`` (tolerance 0) and ``game_date`` is
+    strictly before ``placeholder_era_before``. Prop odds are not this
+    function. A NULL ``tip`` is not admitted by the exception.
+
     Raises:
         SourceError: a present timestamp has no timezone, or the table is
             no longer a timestamped feature source.
+        ValueError: the flag is on and ``placeholder_era_before`` is missing.
     """
     spec = require_feature_source("game_odds_snapshots")
     if spec.visibility != TIMESTAMP:
         raise SourceError("game_odds_snapshots must use the timestamp rule")
     if snapshot_kind != OPENING_KIND:
         return False
-    return row_is_visible(
+    strict = row_is_visible(
         spec.visibility,
         observed_at=snapshot_at,
         row_date=None,
         target_date=None,
         as_of=as_of,
+    )
+    if not admit_placeholder_openers or strict:
+        return strict
+    if placeholder_era_before is None:
+        raise ValueError(
+            "placeholder_era_before is required when admit_placeholder_openers "
+            "is true. The documented default is 2026-01-01. "
+            "docs/decisions/SPO-138/data-model.md and the SPO-138k task summary "
+            "do not measure that date, so it needs confirmation on real data."
+        )
+    if tip is not None:
+        _require_aware(tip)
+    return placeholder_opener_admitted(
+        source="game_odds_snapshots",
+        snapshot_kind=snapshot_kind,
+        snapshot_at=snapshot_at,
+        tip=tip,
+        game_date=game_date,
+        era_before=placeholder_era_before,
     )
