@@ -23,6 +23,8 @@ import argparse
 import json
 import logging
 import math
+import shlex
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -32,6 +34,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
+from app.dsn import redact_secrets
 from app.ml.baseline import (
     BINARY_MARKETS,
     SEED,
@@ -65,6 +68,244 @@ DOCUMENTED_COMMAND = (
     "--lines tests/fixtures/spo158/synthetic_prop_lines.json "
     "--out ../docs/decisions/SPO-158/baseline_metrics_synthetic.json"
 )
+
+# parents: ml -> app -> backend -> repo root. Git runs here so a caller
+# whose working directory is ``backend/`` still finds the repository.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+# The next argument after one of these flags is a DSN or a password.
+# It is replaced with ``***``. A DSN in any other argument is masked by
+# ``redact_secrets`` (password becomes ``***``, host stays).
+_SECRET_FLAGS = {
+    "--password",
+    "--passwd",
+    "--pwd",
+    "--secret",
+    "--dsn",
+    "--database-url",
+    "--db-url",
+    "--database_url",
+    "--api-key",
+    "--apikey",
+}
+# Sidecar keys that hold the build_dataset invocation. ``build_dataset``
+# does not write them today. The reader still looks, so a later export
+# that adds one is picked up without a trainer change.
+_EXPORT_COMMAND_KEYS = ("dataset_export_command", "command", "export_command")
+
+
+def _flag_name(token: str) -> str:
+    """Return the flag in ``--name`` or ``--name=value``."""
+    if token.startswith("--") and "=" in token:
+        return token.split("=", 1)[0]
+    return token
+
+
+def _is_secret_flag(name: str) -> bool:
+    """True when ``name`` carries a DSN or a password."""
+    lowered = name.lower()
+    if lowered in _SECRET_FLAGS:
+        return True
+    return lowered.endswith(("-password", "-passwd", "-dsn", "-secret", "-api-key"))
+
+
+def mask_argv(argv: Sequence[str]) -> list[str]:
+    """Mask DSN passwords and password-like values in CLI arguments.
+
+    A value after ``--dsn`` or ``--password`` becomes ``***``. Every other
+    argument goes through ``redact_secrets``, which masks a password inside
+    a URL and leaves the rest of the argument.
+    """
+    masked: list[str] = []
+    hide_next = False
+    for token in argv:
+        if hide_next:
+            masked.append("***")
+            hide_next = False
+            continue
+        name = _flag_name(token)
+        if _is_secret_flag(name):
+            if token.startswith("--") and "=" in token:
+                flag = token.split("=", 1)[0]
+                masked.append(f"{flag}=***")
+            else:
+                masked.append(token)
+                hide_next = True
+            continue
+        masked.append(redact_secrets(token))
+    return masked
+
+
+def format_invocation(module: str, argv: Sequence[str] | None, *, documented: str) -> str:
+    """Rebuild ``python -m <module>`` plus the shlex-joined arguments.
+
+    ``argv is None`` means a library call with no invocation. ``documented``
+    is returned, which for this trainer is ``DOCUMENTED_COMMAND``. A list,
+    including an empty list, is a real invocation. Passwords in the
+    arguments are masked.
+    """
+    if argv is None:
+        return documented
+    masked = mask_argv(argv)
+    text = f"python -m {module}"
+    if masked:
+        text = f"{text} {shlex.join(masked)}"
+    return redact_secrets(text)
+
+
+def resolve_code_version(explicit: str | None = None) -> str:
+    """Return the code version written into the metrics JSON.
+
+    An explicit ``--code-version`` value is kept as given. Otherwise this
+    runs ``git rev-parse --short HEAD`` in the repo root. When git is
+    missing, the directory is not a repository, or the answer is not a
+    hex SHA, the result is ``unknown``. A missing git does not raise.
+    """
+    if explicit is not None and explicit.strip():
+        return explicit.strip()
+    try:
+        output = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return "unknown"
+    sha = output.strip()
+    if not sha or any(ch not in "0123456789abcdef" for ch in sha.lower()):
+        return "unknown"
+    return sha
+
+
+def dataset_sidecar_path(dataset_path: Path) -> Path:
+    """Return the ``<file>.meta.json`` path next to a dataset file.
+
+    ``player_games.parquet`` becomes ``player_games.meta.json``. That is
+    the same rule as ``build_dataset.metadata_path``. This module does not
+    import ``build_dataset``, because that module imports the database client.
+    """
+    path = Path(dataset_path)
+    if path.suffix == ".parquet":
+        return path.with_suffix(".meta.json")
+    return path.with_name(path.name + ".meta.json")
+
+
+def read_sidecar_metadata(dataset_path: Path) -> dict[str, object] | None:
+    """Load the dataset sidecar when it is a JSON object.
+
+    A missing file, an unreadable file, or JSON that is not an object
+    returns ``None``. Training still runs. The export command then comes
+    from ``--dataset-export-command``, or stays null.
+    """
+    meta_path = dataset_sidecar_path(dataset_path)
+    if not meta_path.is_file():
+        return None
+    try:
+        loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    return {str(key): value for key, value in loaded.items()}
+
+
+def _command_from_argv_list(argv: Sequence[object]) -> str | None:
+    """Join a sidecar ``argv`` list. A non-string item returns ``None``."""
+    tokens: list[str] = []
+    for item in argv:
+        if not isinstance(item, str):
+            return None
+        tokens.append(item)
+    if not tokens:
+        return None
+    return redact_secrets(shlex.join(mask_argv(tokens)))
+
+
+def command_from_metadata(meta: Mapping[str, object] | None) -> str | None:
+    """Read the build_dataset command stored beside the input file.
+
+    String keys, in order: ``dataset_export_command``, ``command``,
+    ``export_command``. Then ``argv``, a list of strings. Passwords inside
+    the value are masked. ``None`` means the sidecar did not record one.
+    """
+    if not meta:
+        return None
+    for key in _EXPORT_COMMAND_KEYS:
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            return redact_secrets(value.strip())
+    argv = meta.get("argv")
+    if isinstance(argv, list):
+        return _command_from_argv_list(argv)
+    return None
+
+
+def _export_flag(meta: Mapping[str, object] | None, export_command: str | None) -> bool | None:
+    """Whether the input file came from a database export.
+
+    A boolean ``input_from_database_export`` on the sidecar wins. Otherwise
+    a known export command means the file came from that export. Otherwise
+    the answer is unknown (``None``), not a guess of false.
+    """
+    if meta is not None and "input_from_database_export" in meta:
+        value = meta["input_from_database_export"]
+        if isinstance(value, bool):
+            return value
+    if export_command:
+        return True
+    return None
+
+
+def resolve_dataset_provenance(
+    dataset_path: Path,
+    cli_export_command: str | None = None,
+) -> tuple[str | None, bool | None]:
+    """Return ``(dataset_export_command, input_from_database_export)``.
+
+    The sidecar command or argv is used when it is present. The CLI option
+    is used only when the sidecar has neither. Both missing leaves the
+    command null.
+    """
+    meta = read_sidecar_metadata(dataset_path)
+    command = command_from_metadata(meta)
+    if command is None and cli_export_command is not None and cli_export_command.strip():
+        command = redact_secrets(cli_export_command.strip())
+    return command, _export_flag(meta, command)
+
+
+def _stored_export_command(value: str | None) -> str | None:
+    """Mask secrets in an export command. Blank becomes null."""
+    if value is None or not value.strip():
+        return None
+    return redact_secrets(value.strip())
+
+
+def real_database_metrics_text(from_export: bool | None) -> str:
+    """Status sentence. This process never queries a database."""
+    if from_export is True:
+        origin = "That file came from a database export."
+    elif from_export is False:
+        origin = "That file did not come from a database export."
+    else:
+        origin = "Whether that file came from a database export is not known."
+    return "Scored from the input file. This process did not query a database. " + origin
+
+
+def dataset_kind_note(from_export: bool | None) -> str:
+    """Where the rows came from. This process never queries a database."""
+    if from_export is True:
+        origin = "The input file came from a database export."
+    elif from_export is False:
+        origin = "The input file did not come from a database export."
+    else:
+        origin = "It is not known whether the input file came from a database export."
+    return (
+        "Numbers in this file come from the input file. "
+        "This process did not query a database. "
+        + origin
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,18 +557,34 @@ def train_and_score(
     dataset: pd.DataFrame,
     lines: Sequence[PropLine],
     seed: int = SEED,
+    *,
+    command: str | None = None,
+    code_version: str | None = None,
+    dataset_export_command: str | None = None,
+    input_from_database_export: bool | None = None,
 ) -> dict[str, object]:
     """Fit on the training season and score the validation season.
 
     The side table is scored with the already fitted model. Its numbers are
-    not read back into the fit. Real-database metrics stay ``PENDING``
-    because this function never opens a database: the caller passes rows.
+    not read back into the fit. This function never opens a database. The
+    numbers come from ``dataset``. ``ran_against_database`` stays false,
+    meaning this process did not query a database.
+    ``input_from_database_export`` says whether that file was a database
+    export, when the caller knows.
 
     Args:
         dataset: One player-game per row, in the export's column layout.
         lines: Grade lines. Post-T rows may be included; they are dropped
             per row inside the scorer.
         seed: Model seed. The synthetic card uses 158.
+        command: Invocation recorded in the JSON. ``None`` is a library
+            call with no argv and stores ``DOCUMENTED_COMMAND``.
+        code_version: Short git SHA. ``None`` asks git, then ``unknown``.
+        dataset_export_command: ``build_dataset`` command that wrote the
+            input file. ``None`` when that command was not recorded.
+        input_from_database_export: ``True`` or ``False`` when known.
+            ``None`` when it is not known. A recorded export command with
+            ``None`` is stored as ``True``.
 
     Returns:
         The metrics dict written to ``--out``.
@@ -347,6 +604,10 @@ def train_and_score(
     validation_seasons = _season_used(split.validation)
     used_later = any(season >= 2026 for season in train_seasons + validation_seasons)
     features = list(headline_feature_names())
+    stored_export = _stored_export_command(dataset_export_command)
+    from_export = input_from_database_export
+    if from_export is None and stored_export is not None:
+        from_export = True
     return {
         "ticket": "SPO-158",
         "model": "baseline_no_official_injury",
@@ -354,15 +615,15 @@ def train_and_score(
         "library_version": sklearn.__version__,
         "python_version": sys.version.split()[0],
         "seed": seed,
-        "command": DOCUMENTED_COMMAND,
+        "command": command if command is not None else DOCUMENTED_COMMAND,
+        "code_version": resolve_code_version(code_version),
+        "dataset_export_command": stored_export,
         "t_rule": T_RULE_TEXT,
         "t_column": "as_of",
         "ran_against_database": False,
-        "real_database_metrics": "PENDING",
-        "dataset_kind_note": (
-            "Numbers in this file come from the rows passed to the trainer. "
-            "This process did not query a database. A history-database run is PENDING."
-        ),
+        "input_from_database_export": from_export,
+        "real_database_metrics": real_database_metrics_text(from_export),
+        "dataset_kind_note": dataset_kind_note(from_export),
         "split": {
             "train_season": 2024,
             "train_season_name": "2024-25",
@@ -441,7 +702,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--out", required=True, type=Path, help="Metrics JSON path.")
     parser.add_argument("--seed", type=int, default=SEED, help="Model seed. Default: 158.")
+    parser.add_argument(
+        "--code-version",
+        default=None,
+        help=(
+            "Short git SHA written into the metrics. "
+            "Default: git rev-parse --short HEAD, or unknown when git cannot answer."
+        ),
+    )
+    parser.add_argument(
+        "--dataset-export-command",
+        default=None,
+        help=(
+            "build_dataset command that wrote --dataset. "
+            "Used only when the sidecar has no command or argv. "
+            "A password in the value is masked."
+        ),
+    )
     return parser
+
+
+def _input_file_clause(metrics: Mapping[str, object]) -> str:
+    """One clause for stdout. It does not say the run is still pending."""
+    flag = metrics.get("input_from_database_export")
+    if flag is True:
+        return "input file is a database export; this process did not query a database"
+    if flag is False:
+        return "input file is not a database export; this process did not query a database"
+    return "input file only; this process did not query a database"
 
 
 def _summary_line(metrics: Mapping[str, object]) -> str:
@@ -456,7 +744,7 @@ def _summary_line(metrics: Mapping[str, object]) -> str:
         f"on {points['mae_row_count']} rows; "
         f"lines {points['rows_with_usable_line']}/{points['rows_scored']}; "
         f"hit rate {points['hit_rate']} on {points['hit_rate_row_count']} rows; "
-        "real-database metrics PENDING"
+        f"{_input_file_clause(metrics)}"
     )
 
 
@@ -464,13 +752,32 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry. Returns 0 on success and 1 on a data error."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = build_parser().parse_args(argv)
+    # ``None`` is a real process invocation: argparse already read sys.argv.
+    # A list passed by a caller is that caller's argv, not the documented example.
+    invocation = list(sys.argv[1:]) if argv is None else list(argv)
     try:
         dataset = load_dataset(args.dataset)
         lines = load_prop_lines(args.lines)
-        metrics = train_and_score(dataset, lines, seed=args.seed)
+        export_command, from_export = resolve_dataset_provenance(
+            args.dataset,
+            cli_export_command=args.dataset_export_command,
+        )
+        metrics = train_and_score(
+            dataset,
+            lines,
+            seed=args.seed,
+            command=format_invocation(
+                "app.ml.train_baseline",
+                invocation,
+                documented=DOCUMENTED_COMMAND,
+            ),
+            code_version=args.code_version,
+            dataset_export_command=export_command,
+            input_from_database_export=from_export,
+        )
         write_metrics(metrics, args.out)
     except (BaselineError, OSError, ValueError, json.JSONDecodeError) as exc:
-        print(exc, file=sys.stderr)
+        print(redact_secrets(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(metrics))
     print(f"wrote {args.out}")

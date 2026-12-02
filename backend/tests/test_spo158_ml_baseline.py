@@ -230,8 +230,14 @@ def test_fit_does_not_take_the_validation_season() -> None:
 
 def test_synthetic_run_matches_the_hand_calculation(tmp_path: Path) -> None:
     metrics = _run(tmp_path)
-    assert metrics["real_database_metrics"] == "PENDING"
+    # The fresh run no longer stamps a permanent PENDING. The committed
+    # synthetic file is left as it was; see test_committed_metrics_file_matches_a_fresh_run.
     assert metrics["ran_against_database"] is False
+    assert metrics["input_from_database_export"] is None
+    assert "PENDING" not in str(metrics["real_database_metrics"])
+    assert "did not query a database" in str(metrics["real_database_metrics"])
+    assert "input file" in str(metrics["dataset_kind_note"])
+    assert "PENDING" not in str(metrics["dataset_kind_note"])
     assert metrics["split"]["season_2026_27_used_for_training_or_selection"] is False
     assert metrics["split"]["train_seasons_present"] == [2024]
     assert metrics["split"]["validation_seasons_present"] == [2025]
