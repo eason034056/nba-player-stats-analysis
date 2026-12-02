@@ -1,0 +1,9 @@
+{
+  "synthetic": true,
+  "status": 200,
+  "body_file": "report_header_only.bin",
+  "headers": {
+    "content-type": "application/pdf",
+    "last-modified": "Thu, 14 Nov 2024 21:00:00 GMT"
+  }
+}
