@@ -256,9 +256,9 @@ INSERT INTO prop_markets (league, market, bdl_prop_type, stat_columns, settle_ru
 
 -- In both odds tables, snapshot_at is BALLDONTLIE's opened_at on an opening
 -- row and the job time on a live or closing row; source_updated_at is
--- BALLDONTLIE's updated_at. Opening keys leave snapshot_at out: a retry whose
--- opened_at moved or went missing must update the first row, not add a
--- second opening line.
+-- BALLDONTLIE's updated_at. Opening keys leave snapshot_at out. A retry whose
+-- opened_at moved or went missing keeps the first stored row: ON CONFLICT
+-- DO NOTHING does not update that row and does not add a second opening line.
 CREATE TABLE game_odds_snapshots (
     id                  BIGSERIAL   PRIMARY KEY,
     league              league_code NOT NULL,

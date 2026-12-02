@@ -476,6 +476,10 @@ class SchedulerService:
         # planner pass must not add that id again while it is still
         # inside the misfire grace, or the close runs twice.
         self._pretip_armed: set[str] = set()
+        # Wait after a blocked or failed official-report fetch.
+        # None until the first game-day tick that returns a report.
+        # A clean fetch replaces it with a zero wait.
+        self._injury_pdf_pause = None
     
     def start(self):
         """
@@ -1326,20 +1330,28 @@ class SchedulerService:
             result.get("locked"),
         )
 
-    async def _run_injury_pdf_fetch_job(self, *, now: datetime | None = None) -> None:
+    async def _run_injury_pdf_fetch_job(
+        self,
+        *,
+        now: datetime | None = None,
+        clock: object | None = None,
+    ) -> None:
         """Fetch the current official injury-report slot, on a game day only.
 
         The cron passes no arguments. ``INJURY_PDF_FETCH_ENABLED`` false
         returns before a database read, before any HTTP call, and before
         a parse. A day with no non-postponed NBA game does the same.
         After a fetch, stored PDFs are parsed into ``nba_injury_report_rows``.
-        A database problem, a fetch problem, or a parse problem logs the
-        exception type and does not raise, so the rest of the scheduler
-        keeps running.
+        A paused fetch is recorded and the next wait grows. That path
+        does not request another file. A database problem, a fetch
+        problem, or a parse problem logs the exception type and does
+        not raise, so the rest of the scheduler keeps running.
 
         Args:
             now: Clock for the slate date and the report slot. None is
                 the current time. A naive datetime is read as UTC.
+            clock: Sleep and timestamps for the post-run wait. None is
+                the process clock. Tests pass ``FakeClock``.
         """
         if not settings.injury_pdf_fetch_enabled:
             logger.info("injury pdf fetch skipped; INJURY_PDF_FETCH_ENABLED is off")
@@ -1347,6 +1359,10 @@ class SchedulerService:
         moment = now if now is not None else datetime.now(timezone.utc)
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone.utc)
+        if clock is None:
+            from app.services.injury_report_fetcher import SystemClock
+
+            clock = SystemClock()
         try:
             game_day = await self._injury_pdf_is_game_day(moment)
         except Exception as exc:
@@ -1364,6 +1380,7 @@ class SchedulerService:
             report = await fetch_current_slot(moment)
         except Exception as exc:
             logger.warning("injury pdf fetch failed (%s)", type(exc).__name__)
+            await self._monitor_injury_fetch_exception(exc, moment, clock)
             return
         if report.paused:
             logger.warning("injury pdf fetch paused")
@@ -1371,12 +1388,73 @@ class SchedulerService:
         # when INJURY_PDF_FETCH_ENABLED is true, so a deploy with the
         # flag off never reaches this call. A parse error is logged
         # and does not stop the scheduler.
+        outcomes = None
         try:
             from app.services.injury_report_ingest import ingest_fetch_results
 
-            await ingest_fetch_results(report)
+            outcomes = await ingest_fetch_results(report)
         except Exception as exc:
             logger.warning("injury report ingest failed (%s)", type(exc).__name__)
+        await self._monitor_injury_fetch(report, moment, clock, outcomes)
+
+    async def _monitor_injury_fetch_exception(
+        self,
+        exc: BaseException,
+        moment: datetime,
+        clock: object,
+    ) -> None:
+        """Record a raised fetch, then wait. Does not start another request."""
+        try:
+            from app.services.injury_report_monitor import (
+                PauseState,
+                observe_fetch_exception,
+            )
+
+            if self._injury_pdf_pause is None:
+                self._injury_pdf_pause = PauseState()
+            self._injury_pdf_pause = await observe_fetch_exception(
+                exc,
+                moment=moment,
+                game_day=True,
+                clock=clock,  # type: ignore[arg-type]
+                pause=self._injury_pdf_pause,
+            )
+        except Exception as monitor_exc:
+            logger.warning(
+                "injury report monitor failed (%s)",
+                type(monitor_exc).__name__,
+            )
+
+    async def _monitor_injury_fetch(
+        self,
+        report: object,
+        moment: datetime,
+        clock: object,
+        outcomes: object,
+    ) -> None:
+        """Record the run. A failure waits. A non-report is ignored."""
+        try:
+            from app.services.injury_report_monitor import (
+                PauseState,
+                observe_current_fetch,
+            )
+
+            if self._injury_pdf_pause is None:
+                self._injury_pdf_pause = PauseState()
+            passed = outcomes if isinstance(outcomes, list) else None
+            self._injury_pdf_pause = await observe_current_fetch(
+                report,
+                moment=moment,
+                game_day=True,
+                clock=clock,  # type: ignore[arg-type]
+                pause=self._injury_pdf_pause,
+                outcomes=passed,
+            )
+        except Exception as monitor_exc:
+            logger.warning(
+                "injury report monitor failed (%s)",
+                type(monitor_exc).__name__,
+            )
 
     async def _injury_pdf_is_game_day(self, now: datetime) -> bool:
         """True when ``now`` falls on an Eastern date that has an NBA game.

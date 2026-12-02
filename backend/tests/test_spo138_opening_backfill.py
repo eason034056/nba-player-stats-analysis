@@ -645,7 +645,11 @@ async def test_props_resume_skips_a_finished_game(db: asyncpg.Connection) -> Non
 def test_dry_run_writes_no_rows(
     scratch_dsn: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``main`` starts its own event loop, so this test stays synchronous."""
+    """A dry run leaves both snapshot tables empty and writes no opening checkpoint.
+
+    ``main`` starts its own event loop, so this test stays synchronous.
+    The row counts are the check. An exit code of 0 can still hide a write.
+    """
     games = _games_on("games_hist_dates3.json", "2024-11-20")
 
     async def prepare() -> None:
@@ -686,26 +690,31 @@ def test_dry_run_writes_no_rows(
         today=TODAY,
     )
 
-    async def counts() -> tuple[int, int, str]:
+    async def counts() -> tuple[int, int, int, str]:
         conn = await asyncpg.connect(scratch_dsn)
         try:
             odds = await conn.fetchval("SELECT count(*) FROM game_odds_snapshots")
+            props = await conn.fetchval("SELECT count(*) FROM player_prop_snapshots")
             opening = await conn.fetchval(
-                "SELECT count(*) FROM bdl_backfill_checkpoints WHERE data_type = 'opening_odds'"
+                """
+                SELECT count(*) FROM bdl_backfill_checkpoints
+                WHERE data_type IN ('opening_odds', 'opening_props')
+                """
             )
             games_status = await conn.fetchval(
                 "SELECT status FROM bdl_backfill_checkpoints WHERE data_type = 'games'"
             )
-            return odds, opening, games_status
+            return odds, props, opening, games_status
         finally:
             await conn.close()
 
-    odds, opening_checkpoints, games_status = asyncio.run(counts())
+    odds, props, opening_checkpoints, games_status = asyncio.run(counts())
     output = capsys.readouterr().out
+    assert odds == 0
+    assert props == 0
+    assert opening_checkpoints == 0
     assert code == 0
     assert "dry run" in output and "would write" in output
-    assert odds == 0
-    assert opening_checkpoints == 0
     assert games_status == "done"
     assert made["rate_limit_per_min"] == 500
     assert made["rate_limit_ceiling"] == 500

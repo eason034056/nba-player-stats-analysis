@@ -9,11 +9,15 @@ Use Cases:
 4. Manual triggering of scheduled tasks (e.g. CSV download)
 """
 
+import logging
+
 from fastapi import APIRouter
 from datetime import datetime, timezone
 from app.models.schemas import HealthResponse
 from app.services.scheduler import scheduler_service
 from app.services.csv_downloader import csv_downloader_service
+
+logger = logging.getLogger(__name__)
 
 # Create router
 # APIRouter: FastAPI's routing group tool
@@ -123,19 +127,47 @@ async def get_scheduler_status():
         - next_daily_analysis: str | None, next run time for daily analysis
         - next_csv_download: str | None, next run time for CSV download
         - csv_last_modified: str | None, last modification time of the CSV file
+        - injury_report_last_success: str | None, UTC time of the last
+          complete official injury-report refresh. Null when there is
+          no success or the database is not open. No report contents.
 
     Example Response:
         {
             "is_running": true,
             "next_daily_analysis": "2026-01-28T12:00:00+00:00",
             "next_csv_download": "2026-01-28T15:00:00+00:00",
-            "csv_last_modified": "2026-01-27T15:00:00+00:00"
+            "csv_last_modified": "2026-01-27T15:00:00+00:00",
+            "injury_report_last_success": null
         }
     """
     return {
         "is_running": scheduler_service.is_running,
         "next_daily_analysis": scheduler_service.get_next_run_time(),
         "next_csv_download": scheduler_service.get_csv_download_next_run_time(),
-        "csv_last_modified": csv_downloader_service.get_last_modified()
+        "csv_last_modified": csv_downloader_service.get_last_modified(),
+        "injury_report_last_success": await _official_report_last_success_iso(),
     }
+
+
+async def _official_report_last_success_iso() -> str | None:
+    """UTC stamp of the last complete official-report refresh, or None.
+
+    A missing pool or a query problem returns None. The stamp is
+    ``YYYY-MM-DDTHH:MM:SSZ``. The value is a time only.
+    """
+    from app.services.injury_report_monitor import (
+        read_last_successful_official_refresh,
+    )
+
+    try:
+        moment = await read_last_successful_official_refresh()
+    except Exception as exc:
+        logger.warning(
+            "injury report last success unreadable (%s)",
+            type(exc).__name__,
+        )
+        return None
+    if moment is None:
+        return None
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
