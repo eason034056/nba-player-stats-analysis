@@ -346,29 +346,35 @@ async def ingest_store(
     return outcomes
 
 
-async def ingest_fetch_results(report: RunReport) -> None:
+async def ingest_fetch_results(report: RunReport) -> list[IngestOutcome]:
     """Ingest PDFs a fetch just stored.
 
     The scheduler calls this after ``fetch_current_slot``, and only
     from the job that runs when ``INJURY_PDF_FETCH_ENABLED`` is true.
     A missing database pool returns without writing. Player names are
-    not logged.
+    not logged. No player catalog is passed, so ``match_method`` stays
+    null.
 
     Args:
         report: The fetch ``RunReport``. Objects that are not a
             ``RunReport`` are ignored.
+
+    Returns:
+        One outcome per stored PDF. Empty when nothing was stored or
+        the database pool is not open.
     """
     results = getattr(report, "results", None)
     if not isinstance(results, tuple):
-        return
+        return []
     stored = [item for item in results if isinstance(item, Stored)]
     if not stored:
-        return
+        return []
     from app.services.db import db_service
 
     if not db_service.is_connected or db_service._pool is None:
         logger.info("injury report ingest skipped; database is not connected")
-        return
+        return []
+    outcomes: list[IngestOutcome] = []
     async with db_service._pool.acquire() as conn:
         for item in stored:
             try:
@@ -376,12 +382,49 @@ async def ingest_fetch_results(report: RunReport) -> None:
             except Exception as exc:
                 logger.warning("injury report ingest failed (%s)", type(exc).__name__)
                 continue
+            outcomes.append(outcome)
             logger.info(
                 "injury report ingest %s rows_seen=%s rows_written=%s",
                 outcome.tag,
                 outcome.rows_seen,
                 outcome.rows_written,
             )
+    return outcomes
+
+
+async def record_official_refresh_error(
+    conn: asyncpg.Connection,
+    *,
+    refreshed_at: datetime,
+    error: str,
+    league: str = LEAGUE,
+) -> None:
+    """Store a fetch or parse failure on ``source_refreshes``.
+
+    ``record_official_refresh_error`` inserts one
+    ``injuries_nba_official`` row at ``refreshed_at``. ``complete`` is
+    false and both counts are 0. A later call at that same instant
+    keeps an earlier complete row complete and still stores ``error``.
+    Counts on that complete row stay. This is the same conflict rule
+    as a later parse failure.
+
+    Args:
+        conn: An open connection. The caller owns it.
+        refreshed_at: The job clock for a fetch failure, or the report
+            minute for a parse failure. Must be timezone-aware.
+        error: Short failure text. No player name and no URL.
+        league: League code stored on the row. The default is ``nba``.
+    """
+    await conn.fetch(
+        _INSERT_REFRESH,
+        league,
+        OFFICIAL_SOURCE,
+        refreshed_at,
+        False,
+        0,
+        0,
+        error,
+    )
 
 
 async def injury_rows_as_of(
@@ -546,15 +589,11 @@ async def _record_failure(
             error=error,
         )
     if not dry_run:
-        await conn.fetch(
-            _INSERT_REFRESH,
-            league,
-            OFFICIAL_SOURCE,
-            report_at,
-            False,
-            0,
-            0,
-            error,
+        await record_official_refresh_error(
+            conn,
+            refreshed_at=report_at,
+            error=error,
+            league=league,
         )
     return IngestOutcome(
         tag="failed",
