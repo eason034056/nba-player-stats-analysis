@@ -20,7 +20,7 @@ the run trusts the marker and does not look for rows. Use
 ``--restart-season`` or a clean cache when the database is new.
 
 ``--dry-run`` reads whatever is already cached and does not call the CDN,
-does not write rows, ``source_refreshes``, markers, or new PDFs.
+does not write rows, refresh records, markers, or new PDFs.
 ``--dry-run --fetch`` is the coverage estimate: it downloads missing T
 files at one request per second and still writes no rows, refreshes, or
 markers. ``--no-fetch`` on a real run is cache only.
