@@ -1,0 +1,9 @@
+{
+  "synthetic": true,
+  "status": 500,
+  "body_file": "retry.txt",
+  "headers": {
+    "content-type": "text/plain",
+    "retry-after": "30"
+  }
+}

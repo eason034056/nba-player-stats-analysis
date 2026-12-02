@@ -1,1 +1,1 @@
-"""The SPO-138 history backfill: BALLDONTLIE pages into the core tables, including opening odds and props."""
+"""History backfill: BALLDONTLIE pages, opening odds and props, and official injury reports."""
