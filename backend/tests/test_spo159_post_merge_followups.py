@@ -243,7 +243,7 @@ def test_code_version_uses_git_and_falls_back_when_git_is_absent(
 
     monkeypatch.setattr(train_baseline.subprocess, "check_output", _git_missing)
     assert resolve_code_version(None) == "unknown"
-    assert resolve_code_version("  kept  ") == "kept"
+    assert resolve_code_version("  kept  ") == "unknown"
 
     out = tmp_path / "metrics.json"
     assert train_main(
@@ -288,7 +288,7 @@ def test_ablation_library_call_keeps_the_documented_command() -> None:
         code_version="library",
     )
     assert payload["command"] == ABLATION_DOCUMENTED_COMMAND
-    assert payload["code_version"] == "library"
+    assert payload["code_version"] == "unknown"
 
 
 def _report_payload() -> dict[str, object]:

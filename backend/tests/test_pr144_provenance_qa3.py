@@ -114,10 +114,12 @@ def test_hold_substring_env_and_adjacent_flag() -> None:
 
 
 def test_hold_code_version_redacts_urls_and_rejects_digits() -> None:
-    """Hex 7–40 is kept. A digit that is not that hex, and a URL, are not stored raw."""
+    """Hex 7–40 and a ``v1.2.3`` tag are kept. A URL is not stored raw."""
     assert resolve_code_version("abc1234") == "abc1234"
     assert resolve_code_version("a" * 40) == "a" * 40
-    assert resolve_code_version("not-a-sha") == "not-a-sha"
+    assert resolve_code_version("not-a-sha") == "unknown"
+    assert resolve_code_version("v1.2.3") == "v1.2.3"
+    assert resolve_code_version("v1.2.3-4-gabcdef1") == "v1.2.3-4-gabcdef1"
     for value in (
         "hunter2",
         "pw123",
@@ -126,8 +128,6 @@ def test_hold_code_version_redacts_urls_and_rejects_digits() -> None:
         "main/pw123",
         "release hunter2",
         "correcthorsebatterystaple",
-        "v1.2.3",
-        "v1.2.3-4-gabcdef1",
         "a" * 41,
     ):
         assert resolve_code_version(value) == "unknown"

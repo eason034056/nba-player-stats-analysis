@@ -116,20 +116,29 @@ _SECRET_STEM_MARKERS = (
 _EXPORT_COMMAND_KEYS = ("dataset_export_command", "command", "export_command")
 _EXPORT_COMMAND_FLAGS = {"--dataset-export-command"}
 _CODE_VERSION_FLAGS = {"--code-version"}
-# A digit-free tag of at most 12 characters (``not-a-sha``, ``library``).
-# A token that contains a digit is a version only when it is hex of length
-# 7–40. ``hunter2``, ``pw123``, and ``ab12`` are not.
-_SHORT_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,11}")
+# Explicit ``--code-version`` values that are stored as written. Anything
+# else, after URL redaction, is ``unknown``. ``not-a-sha`` and ``letmein``
+# are not versions. ``v1.2.3`` and ``v1.2.3-4-g<sha>`` are.
 _HEX_SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+_DESCRIBE_VERSION = re.compile(
+    r"v\d+\.\d+\.\d+(?:-\d+-g[0-9a-fA-F]{7,40})?"
+)
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ENV_ASSIGNMENT = re.compile(
     r"(?i)(?P<prefix>(?:^|\s)(?:export\s+)?)(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"(?P<eq>\s*=\s*)(?P<value>[^\s&;#]+)"
 )
-# Substrings of the env name. ``APIKEY`` contains ``KEY``. ``SECRET`` matches
-# ``SECRET`` itself, not only a ``_SECRET`` suffix. ``pass`` contains none of
-# these, so ``pass = 3`` stays a counter.
-_SECRET_NAME_MARKERS = ("PASSWORD", "SECRET", "TOKEN", "APIKEY", "PWD", "KEY")
+# Whole ``_``-separated parts. ``MY_TOKENIZER`` does not contain the part
+# ``TOKEN``. ``PASSWORDLESS`` is not ``PASSWORD``. ``KEY`` is not a part:
+# ``PRIMARY_KEY`` is not a secret. ``ACCESS_KEY_ID`` and ``API_KEY`` are
+# compounds below. ``pass`` is not here, so ``pass = 3`` stays a counter.
+_SECRET_NAME_PARTS = frozenset(
+    {"PASSWORD", "SECRET", "TOKEN", "PWD", "APIKEY", "PGPASSWORD"}
+)
+_SECRET_NAME_COMPOUNDS = (
+    ("ACCESS", "KEY", "ID"),
+    ("API", "KEY"),
+)
 # Recorded commands only. ``dsn.redact_secrets`` does not use this pattern.
 _PROVENANCE_KEYWORD = re.compile(
     r"(?i)(\b(?:password|passwd|pwd|pass|token|api_key|api-key)=)([^&\s#]+)"
@@ -206,11 +215,20 @@ def _starts_secret_flag(token: str) -> bool:
 def _env_name_is_fully_secret(name: str) -> bool:
     """True when the whole ``NAME=value`` value is a password or a key.
 
-    The marker is a substring. ``SECRET``, ``APIKEY``, and
-    ``AWS_ACCESS_KEY_ID`` match. ``pass`` does not, so a counter stays.
+    Parts are split on ``_`` and compared whole. ``MY_TOKEN`` matches.
+    ``MY_TOKENIZER``, ``DONKEY``, ``HOCKEY``, ``PRIMARY_KEY``, and
+    ``PASSWORDLESS`` do not. ``AWS_ACCESS_KEY_ID`` and ``API_KEY`` match
+    as compounds. ``PGPASSWORD`` is one part.
     """
-    upper = name.upper()
-    return any(marker in upper for marker in _SECRET_NAME_MARKERS)
+    parts = tuple(part for part in name.upper().split("_") if part)
+    if any(part in _SECRET_NAME_PARTS for part in parts):
+        return True
+    for compound in _SECRET_NAME_COMPOUNDS:
+        width = len(compound)
+        for start in range(0, len(parts) - width + 1):
+            if parts[start : start + width] == compound:
+                return True
+    return False
 
 
 def _env_name_is_url(name: str) -> bool:
@@ -266,8 +284,9 @@ def _mask_assigned_value(name: str, value: str) -> str:
 def _mask_env_assignments(text: str) -> str:
     """Mask ``NAME=value`` and ``name = value`` inside one token.
 
-    A name that contains ``PASSWORD``, ``SECRET``, ``TOKEN``, ``KEY``,
-    ``PWD``, or ``APIKEY`` loses the whole value. ``DATABASE_URL`` and
+    A name whose ``_``-separated parts are ``PASSWORD``, ``SECRET``,
+    ``TOKEN``, ``PWD``, ``APIKEY``, or ``PGPASSWORD`` loses the whole
+    value, as do ``ACCESS_KEY_ID`` and ``API_KEY``. ``DATABASE_URL`` and
     names ending in ``_URL`` or ``_DSN`` keep the name and the host.
     ``NAME=`` with an empty value is unchanged, because the value pattern
     requires one character.
@@ -293,33 +312,26 @@ def _mask_plain_token(token: str) -> str:
     return _redact_provenance(_mask_env_assignments(token))
 
 
-def _is_digit_free_label(value: str) -> bool:
-    """True for a version label that cannot be a numeric password.
-
-    ``not-a-sha``, ``release notes``, and ``main/feature`` have no digit.
-    ``hunter2``, ``pw123``, ``main/pw123``, and ``release hunter2`` do.
-    A single token longer than 12 characters is not a tag.
-    """
-    if any(ch.isdigit() for ch in value):
-        return False
-    if _SHORT_TAG.fullmatch(value):
-        return True
-    return any(ch.isspace() for ch in value) or "/" in value
+def _is_accepted_code_version(value: str) -> bool:
+    """True for hex 7–40 or ``v<major>.<minor>.<patch>[-<n>-g<sha>]``."""
+    return (
+        _HEX_SHA.fullmatch(value) is not None
+        or _DESCRIBE_VERSION.fullmatch(value) is not None
+    )
 
 
 def _stored_code_version(value: str) -> str:
     """Return the ``code_version`` field for one explicit value.
 
-    Hex of length 7–40 is kept. A URL keeps its host and loses the
-    password. A digit-free tag or label is kept. Anything else, including
-    a short hex token such as ``ab12``, is ``unknown``.
+    A URL or ``key=value`` password is redacted first and that text is
+    stored, so the host or the key name stays. Otherwise only hex of
+    length 7–40, or ``v1.2.3`` with an optional ``-<n>-g<sha>``, is kept.
+    ``letmein``, ``not-a-sha``, ``library``, and ``kept`` are ``unknown``.
     """
     redacted = _redact_provenance(value)
     if redacted != value:
         return redacted
-    if _HEX_SHA.fullmatch(value):
-        return value
-    if _is_digit_free_label(value):
+    if _is_accepted_code_version(value):
         return value
     return "unknown"
 
@@ -516,12 +528,12 @@ def format_invocation(module: str, argv: Sequence[str] | None, *, documented: st
 def resolve_code_version(explicit: str | None = None) -> str:
     """Return the code version written into the metrics JSON.
 
-    An explicit ``--code-version`` is stripped and redacted before it is
-    stored. Hex of length 7–40 is kept. A digit-free tag or label is kept
-    (``not-a-sha``, ``release notes``, ``main/feature``). A value that
-    contains a digit and is not that hex form is ``unknown``, so ``hunter2``,
-    ``pw123``, ``ab12``, ``main/pw123``, and ``release hunter2`` are not
-    stored. A URL loses its password and keeps the host.
+    An explicit ``--code-version`` is stripped, then redacted. A URL or
+    ``key=value`` password is stored in that redacted form. Otherwise the
+    value is kept only when it is hex of length 7–40 or
+    ``v<major>.<minor>.<patch>`` with an optional ``-<n>-g<sha>``. Every
+    other explicit value is ``unknown``, including ``not-a-sha``,
+    ``library``, ``kept``, and ``letmein``.
     Otherwise this runs ``git rev-parse --short HEAD`` in the repo root.
     When git is missing, the directory is not a repository, the call exceeds
     five seconds, or the answer is not a hex SHA, the result is ``unknown``.
@@ -1071,10 +1083,10 @@ def write_metrics(payload: Mapping[str, object], path: Path) -> None:
 class _OutputPath(os.PathLike[str]):
     """``--out`` path. The file is written where the caller asked.
 
-    ``str(path)`` is the shared redactor, so a printed ``wrote`` line drops
-    a scheme-URL password. ``os.fspath(path)`` and ``write_text`` use the
-    original path. A password that is part of a directory name is still
-    part of the path that is opened.
+    ``str(path)`` is the shared redactor. ``f"{path}"`` is the provenance
+    redactor, which is what ``wrote {path}`` prints. ``os.fspath(path)``
+    and ``write_text`` use the original path. A password that is part of
+    a directory name is still part of the path that is opened.
 
     This is not a ``pathlib.Path`` subclass. Python 3.11's ``Path`` has no
     ``_flavour``, and subclassing it raises ``AttributeError`` when the
@@ -1089,7 +1101,25 @@ class _OutputPath(os.PathLike[str]):
         return os.fspath(self._path)
 
     def __str__(self) -> str:
+        """Shared redactor. The opened path's non-scheme text stays.
+
+        ``str(path)`` is what the third-pass hold compares to the path
+        that was opened. ``pass=3``, ``token=abc``, and ``user:pw@host``
+        are unchanged here. A scheme URL loses its password.
+        """
         return redact_secrets(self._source)
+
+    def __format__(self, spec: str) -> str:
+        """Text of ``f"{path}"``, including the ``wrote`` line.
+
+        This uses the provenance redactor, so a scheme-less
+        ``user:password@host`` is not printed. The file is still written
+        to the original path.
+        """
+        rendered = _redact_provenance(self._source)
+        if spec:
+            return format(rendered, spec)
+        return rendered
 
     @property
     def parent(self) -> Path:
@@ -1216,7 +1246,7 @@ def main(argv: list[str] | None = None) -> int:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(metrics))
-    print(f"wrote {redact_secrets(str(args.out))}")
+    print(f"wrote {args.out}")
     return 0
 
 

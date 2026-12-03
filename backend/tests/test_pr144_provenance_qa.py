@@ -690,7 +690,7 @@ def test_code_version_uses_the_real_short_sha() -> None:
 
 
 def test_code_version_override_beats_git(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``--code-version`` is stripped and kept, including when it is not a SHA.
+    """``--code-version`` is stripped. Hex 7–40 is kept. A tag is unknown.
 
     Blank override falls through to git. Git is broken in this test, so the
     fall-through result is ``unknown`` rather than the blank string.
@@ -701,7 +701,7 @@ def test_code_version_override_beats_git(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(train_baseline.subprocess, "check_output", other_sha)
     assert resolve_code_version("  abc1234  ") == "abc1234"
-    assert resolve_code_version("not-a-sha") == "not-a-sha"
+    assert resolve_code_version("not-a-sha") == "unknown"
 
     def missing(*_args: object, **_kwargs: object) -> str:
         raise FileNotFoundError("git is not installed")

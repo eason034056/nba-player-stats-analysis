@@ -74,13 +74,27 @@ Mutation: removing the `_` to `-` rewrite in flag names made `test_leak_password
 
 A command string is split with `shlex.split` before any masking, then masked, then joined. An unmatched quote stores `***` for the whole command. A secret flag with no `=` hides the next non-flag token, so `--password --dataset <secret>` does not keep `<secret>`. Env names match `PASSWORD`, `SECRET`, `TOKEN`, `KEY`, `PWD`, and `APIKEY` as substrings. `pass = 3` is not one of those names.
 
-`--code-version` keeps hex of length 7–40. It also keeps a digit-free tag or label (`not-a-sha`, `release notes`, `main/feature`, `library`, `kept`), because those values are asserted by the second-pass hold tests and by the existing provenance tests. A URL keeps the host. Any other explicit value is `unknown` in the field and `***` in the command, including `hunter2`, `pw123`, `ab12`, `main/pw123`, and `release hunter2`.
+`--code-version` on this pass still kept a digit-free label. The third pass below removes that.
 
 `backend/tests/test_pr144_provenance_qa2.py` is QA's second-pass file, committed unchanged. `test_leak2_` and `test_hold_` both pass (15 tests).
 
 Full backend suite after this pass, same Postgres 16 on `127.0.0.1:5441`: **2241 passed, 17 skipped, 4 xfailed, 0 failed** (150.80s).
 
 Mutation: restoring the whitespace split for an unmatched quote made `test_leak2_unbalanced_quote_keeps_the_tail` fail. Returning `***` for the whole command was restored and that test passed. The one-word hold test stayed green while the mutation was in place.
+
+## QA follow-up, third pass (PR 144)
+
+`--code-version` is redacted first (a URL keeps the host; `token=` and `pass=` keep the key). It is then stored only when the whole value is hex of length 7–40, or `v<major>.<minor>.<patch>` with an optional `-<n>-g<sha>`. `letmein`, `swordfish`, `not-a-sha`, `library`, `kept`, `release notes`, and `main/feature` are `unknown` in the field and `***` in the command. `v1.2.3` and `v1.2.3-4-gabcdef1` are kept. The second-pass hold that kept digit-free labels was updated, and so was the third-pass hold that still expected `not-a-sha` to be kept and those two version tags to be rejected.
+
+`str(--out)` stays the shared redactor, so `pass=3`, `token=abc`, and a scheme-less `user:pw@host` still compare equal to the path that is opened. `f"{--out}"`, which is the `wrote` line in both trainers, uses the provenance redactor. The file is written to the original path.
+
+Env names match whole `_`-separated parts: `PASSWORD`, `SECRET`, `TOKEN`, `PWD`, `APIKEY`, and `PGPASSWORD`. `ACCESS_KEY_ID` and `API_KEY` match as compounds. `DONKEY`, `HOCKEY`, `PRIMARY_KEY`, `MY_TOKENIZER`, and `PASSWORDLESS` stay as written. `KEY` is not a part on its own, because `PRIMARY_KEY` would otherwise be blanked.
+
+`backend/tests/test_pr144_provenance_qa3.py` is QA's third-pass file. On `f2b902d`, 3 `test_leak3_` tests failed and 4 `test_hold_` tests passed. After this pass all 7 pass. qa is 45 tests, qa2 is 15, qa3 is 7.
+
+Full backend suite, same Postgres 16 on `127.0.0.1:5441`: **2248 passed, 17 skipped, 4 xfailed, 0 failed** (151.57s).
+
+Mutation: storing a digit-free explicit value again made `test_leak3_digit_free_code_version_stores_a_secret` fail. The strict rule was restored and that test passed.
 
 ## Follow-ups
 

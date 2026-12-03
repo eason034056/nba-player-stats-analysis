@@ -1185,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(payload))
-    print(f"wrote {redact_secrets(str(args.out))}")
+    print(f"wrote {args.out}")
     return 0
 
 

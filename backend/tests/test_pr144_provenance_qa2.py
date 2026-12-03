@@ -204,10 +204,10 @@ def test_hold_env_pairs_and_empty_values() -> None:
 
 
 def test_hold_code_version_rule_keeps_safe_values_and_redacts_urls() -> None:
-    """A safe label is kept. A label that contains a URL password is not. A long token is unknown."""
-    assert resolve_code_version("not-a-sha") == "not-a-sha"
-    assert resolve_code_version("release notes") == "release notes"
-    assert resolve_code_version("main/feature") == "main/feature"
+    """A free-form label is unknown. A label that contains a URL password is redacted."""
+    assert resolve_code_version("not-a-sha") == "unknown"
+    assert resolve_code_version("release notes") == "unknown"
+    assert resolve_code_version("main/feature") == "unknown"
     full_sha = "a" * 40
     assert resolve_code_version(full_sha) == full_sha
     long_token = "pw12345678901"
