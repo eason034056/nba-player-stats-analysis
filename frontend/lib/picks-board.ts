@@ -15,7 +15,7 @@ import {
   type InjuryTag,
 } from "./injury-tag";
 import { metricToMarket } from "./metric-to-market";
-import { modelIneligibleCopy } from "./model-gate";
+import { closedRateLabel, modelIneligibleCopy } from "./model-gate";
 import { boardRate, nbaTierFace } from "./nba-card";
 import type { DailyPick } from "./schemas";
 import { teamAbbr } from "./team-abbr";
@@ -69,6 +69,8 @@ export interface PickRowModel {
   dimmed: boolean;
   /** Sentence when this market has no model-based pick. Null for Out and for a quiet gate. */
   modelNote: string | null;
+  /** "Combined" when the gate is closed. Quiet gates stay unlabeled. */
+  rateLabel: "Combined" | null;
 }
 
 export function picksEyebrow(date: string, analyzedAt: string | null | undefined): string {
@@ -274,6 +276,7 @@ export function buildPickRows(
       tags,
       dimmed: out,
       modelNote: out ? null : modelIneligibleCopy(pick.model_gate),
+      rateLabel: out ? null : closedRateLabel(pick.model_gate),
       href: buildEventDetailHref({
         eventId: pick.event_id,
         date,

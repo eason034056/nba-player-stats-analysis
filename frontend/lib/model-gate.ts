@@ -25,3 +25,20 @@ export function modelGateStatus(modelGate: string | null | undefined): ModelGate
 export function modelIneligibleCopy(modelGate: string | null | undefined): string | null {
   return modelGateStatus(modelGate) === "ineligible" ? MODEL_INELIGIBLE_COPY : null;
 }
+
+/**
+ * Word above a probability bar that already says "Model".
+ * A closed gate says "Combined", because that percent is the blend with the
+ * projection term removed. A missing gate keeps "Model".
+ */
+export function probabilitySourceLabel(modelGate: string | null | undefined): "Model" | "Combined" {
+  return modelGateStatus(modelGate) === "ineligible" ? "Combined" : "Model";
+}
+
+/**
+ * Word to add on a card that has no source label today.
+ * Only a closed gate gets one. Eligible and missing stay unlabeled.
+ */
+export function closedRateLabel(modelGate: string | null | undefined): "Combined" | null {
+  return probabilitySourceLabel(modelGate) === "Combined" ? "Combined" : null;
+}

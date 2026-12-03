@@ -387,6 +387,9 @@ export function DailyPicksBoard({
                     className="col-start-2 row-span-2 row-start-1 flex flex-col items-end gap-1 md:col-start-5 md:items-stretch md:gap-1.5"
                   >
                     <div className="flex flex-col items-end gap-1 md:flex-row md:items-baseline md:justify-between md:gap-2">
+                      {row.rateLabel ? (
+                        <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">{row.rateLabel}</div>
+                      ) : null}
                       <div className="font-mono text-2xl font-bold leading-none text-brand">{row.probabilityText}</div>
                       {row.tierShort && row.tierName ? (
                         <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-bold", TIER_CLASS[row.tierName])}>

@@ -56,12 +56,22 @@ export type EventLineupStatus = z.infer<typeof eventLineupStatusSchema>;
  * Why a model number is or is not on a pick or read.
  * A missing key and JSON null both stay absent, so an older cache is not
  * treated as ineligible. A present string is kept exactly as sent.
+ * A value that is not a string is not a reason. On a pick or a prop read it
+ * becomes a closed reason so one bad field does not drop the whole list.
+ * On a top read the strict schema still fails, and the event turns that one
+ * read into null.
  */
-export const modelGateSchema = z
-  .string()
-  .nullable()
-  .optional()
-  .transform((value): string | undefined => (typeof value === "string" ? value : undefined));
+const CLOSED_MODEL_GATE = "ineligible: malformed eligibility entry";
+
+function keepGateString(value: string | null | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+const modelGateInput = z.union([z.string(), z.null()]).optional();
+
+export const modelGateStrictSchema = modelGateInput.transform(keepGateString);
+
+export const modelGateSchema = modelGateInput.catch(CLOSED_MODEL_GATE).transform(keepGateString);
 
 /**
  * Best stored daily pick for one event, joined by the events route.
@@ -74,7 +84,7 @@ export const topReadSchema = z.object({
   side: z.enum(["over", "under"]),
   line: z.number().finite(),
   probability: z.number().finite().min(0).max(1),
-  model_gate: modelGateSchema,
+  model_gate: modelGateStrictSchema,
 });
 
 export type TopRead = z.infer<typeof topReadSchema>;

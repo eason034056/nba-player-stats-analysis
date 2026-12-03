@@ -13,7 +13,7 @@ import { buildEventDetailHref, type LeagueSegment } from "./event-detail-link";
 import { METRIC_TO_MARKET, type MetricKey } from "./metric-to-market";
 import { boardRate, nbaTierFace, tierFromBackend } from "./nba-card";
 import { injuryTag, type InjuryTag } from "./injury-tag";
-import { modelIneligibleCopy } from "./model-gate";
+import { closedRateLabel, modelIneligibleCopy } from "./model-gate";
 import { injuryTagForPlayer, isOutPick, isPlayerOutInGame } from "./picks-board";
 import {
   DIRECTION_DISPLAY_NAMES,
@@ -219,6 +219,10 @@ export interface TodayReadCard {
   tier: ReadTier | null;
   href: string;
   injury: InjuryTag | null;
+  /** Sentence when this featured pick has no model-based pick. */
+  modelNote: string | null;
+  /** "Combined" when the gate is closed. Quiet gates stay unlabeled. */
+  rateLabel: "Combined" | null;
 }
 
 export function todayReads(
@@ -238,6 +242,7 @@ export function todayReads(
       const time = tipByEvent.get(pick.event_id) ?? boardClock(pick.commence_time);
       const tier = cardTier(pick);
       const probabilityText = cardProbability(pick);
+      const out = isOutPick(pick);
       return {
         key: `${pick.event_id}-${pick.player_name}-${pick.metric}-${pick.direction}`,
         rank: index + 1,
@@ -252,6 +257,8 @@ export function todayReads(
         tier,
         href: readHref(pick, date),
         injury: injuryTag(pick.injury_status_raw, pick.injury_status),
+        modelNote: out ? null : modelIneligibleCopy(pick.model_gate),
+        rateLabel: out ? null : closedRateLabel(pick.model_gate),
       };
     });
 }
@@ -273,8 +280,10 @@ export interface TodayGameCard {
   topSource: TodayTopSource;
   href: string;
   injury: InjuryTag | null;
-  /** Sentence when this card is showing an ineligible events top_read. */
+  /** Sentence for the read this card is actually showing. */
   modelNote: string | null;
+  /** "Combined" when that read's gate is closed. Quiet gates stay unlabeled. */
+  rateLabel: "Combined" | null;
 }
 
 function topReadText(read: TopRead): string {
@@ -318,13 +327,13 @@ export function todayGames(
     const useApi = best == null && apiRead != null;
     const pick = useApi ? null : best;
     const tier = pick ? cardTier(pick) : null;
-    const href = useApi
+    const href = useApi && apiRead
       ? buildEventDetailHref({
           eventId: event.event_id,
           date,
-          player: apiRead!.player,
-          market: apiRead!.market,
-          threshold: apiRead!.line,
+          player: apiRead.player,
+          market: apiRead.market,
+          threshold: apiRead.line,
           commenceTime: event.commence_time,
         })
       : pick
@@ -335,6 +344,8 @@ export function todayGames(
             commenceTime: event.commence_time,
           });
     const topProbabilityText = pick ? cardProbability(pick) : null;
+    const shownGate = pick ? pick.model_gate : useApi && apiRead ? apiRead.model_gate : undefined;
+    const apiText = useApi && apiRead ? topReadText(apiRead) : null;
     return {
       eventId: event.event_id,
       awayAbbr: teamAbbr(event.away_team),
@@ -342,17 +353,17 @@ export function todayGames(
       awayName: teamShortName(event.away_team),
       homeName: teamShortName(event.home_team),
       time: eventTipClock(event),
-      topText: useApi
-        ? topReadText(apiRead!)
-        : pick
+      topText: apiText
+        ?? (pick
           ? `${playerLastName(pick.player_name)} ${propText(pick)}`
-          : null,
+          : null),
       topProbabilityText,
       showProbability: topProbabilityText != null,
       tier,
       topSource: useApi ? "event" : pick ? "picks" : "none",
       href,
-      modelNote: useApi && apiRead ? modelIneligibleCopy(apiRead.model_gate) : null,
+      modelNote: modelIneligibleCopy(shownGate),
+      rateLabel: closedRateLabel(shownGate),
       injury: pick
         ? injuryTag(pick.injury_status_raw, pick.injury_status)
         : useApi && apiRead
