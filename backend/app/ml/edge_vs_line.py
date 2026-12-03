@@ -525,12 +525,23 @@ def injury_coverage(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def _usable(frame: pd.DataFrame) -> pd.DataFrame:
-    """Regular-season pregame rows from 2024 and 2025 only."""
+    """Regular-season pregame rows from 2024 and 2025, except Cup finals.
+
+    The championship dates are the same constant the multi-season split
+    uses. 2024-12-17 and 2025-12-16 would otherwise enter this study.
+    2023-12-09 is already outside the two seasons.
+    """
+    from app.ml.multiseason import NBA_CUP_CHAMPIONSHIP_DATES
+
     seasons = pd.to_numeric(frame["season"], errors="coerce")
+    championship = [
+        as_date(value) in NBA_CUP_CHAMPIONSHIP_DATES for value in frame["date"].tolist()
+    ]
     mask = (
         (frame["info_source"].astype(str) == "pregame")
         & (frame["season_type"].astype(str) == "regular_season")
         & seasons.isin([2024, 2025])
+        & ~pd.Series(championship, index=frame.index)
     )
     return frame.loc[mask].reset_index(drop=True)
 

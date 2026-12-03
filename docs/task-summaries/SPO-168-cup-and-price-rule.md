@@ -18,10 +18,14 @@ A pick is priced only from a book that posted the exact line. A null cell, a bla
 | Price | `backend/app/ml/edge_vs_line.py` | A missing quote is an unposted skip. A list is parsed before the null test. |
 | Price | `backend/app/ml/multiseason.py` | `_books_from_quotes` calls that same parser. The empty-validation grid is `[0.0]`. A season with no quote columns logs a warning. |
 | Fixture | `backend/tests/spo164_rows.py` | Each lined market stores one book at the stored line and the stored price, so the synthetic study still prices those rows. |
-| Docs | `docs/decisions/SPO-168/leakage_risk.md` | The three championship dates are listed. Other games on those nights are named as a limit of a date-only drop. |
+| Docs | `docs/decisions/SPO-168/leakage_risk.md` | The three championship dates are listed. Each date had only the final, so the date key is safe for these seasons. |
 | Tests | `backend/tests/test_pr153_qa2.py` | Review probes, then the least edits so they lock the new rule, plus one test that a semifinal stays while each final date drops two rows. |
+| Tests | `backend/tests/test_pr155_qa.py` | Blank, empty, and null quotes, other knockout nights, and a quote column that is present but empty. |
+| Fixture | `backend/tests/fixtures/spo164/dataset.json` | Regenerated from `build_rows()`. Each lined market has one book at the stored line and -110. |
+| Metrics | `docs/decisions/SPO-164/synthetic_metrics.json` and the matching report and eligibility file | Rewritten so the documented command matches them. `code_version` stays `95516d0`. The real-results table was not edited. |
+| Study filter | `backend/app/ml/edge_vs_line.py` | `_usable` drops the same championship dates. |
 
-`docs/decisions/SPO-164/` was not edited. `docs/progress.md` was not edited.
+The real-results table in `docs/decisions/SPO-164/results.md` was not edited. The synthetic sentence about unposted skips was. `docs/progress.md` was not edited.
 
 ## Why
 
@@ -37,7 +41,11 @@ Study and multi-season modules that share the price helper, same empty database 
 
 Ruff `--select E9,F63,F7,F82` on `edge_vs_line.py`, `multiseason.py`, `spo164_rows.py`, and `test_pr153_qa2.py`. Clean.
 
-Full backend suite on throwaway PostgreSQL 16, bound to `127.0.0.1:5441` (not 5434). **2584 passed, 17 skipped, 4 xfailed, 0 failed.** `TestVpcIdConsole` did not fail in this run. The real database study was not run.
+QA follow-up, empty database URL, `backend/tests/test_spo168*.py`, `backend/tests/test_pr153_qa2.py`, `backend/tests/test_pr155_qa.py`, and `backend/tests/test_spo164_synthetic_repro.py`: **88 passed.**
+
+Ruff `--select E9,F63,F7,F82` on `edge_vs_line.py`, `test_pr155_qa.py`, and `test_spo164_synthetic_repro.py`. Clean.
+
+Full backend suite on throwaway PostgreSQL 16, bound to `127.0.0.1:5441` (not 5434). **2593 passed, 17 skipped, 4 xfailed, 0 failed.** `TestVpcIdConsole` did not fail in this run. The real database study was not run.
 
 ### Fixture drop counts
 
@@ -70,18 +78,39 @@ Each new guard was broken on purpose, the matching tests went red, and the code 
 | Championship dates were not peeled out | The gap test saw `train`. The drop-count test saw zeros. |
 | The empty-validation grid stayed `[]` | `test_pick_bootstrap_uses_164_and_the_playoff_group_keeps_the_grid` failed: `[] == [0.0]` |
 | The no-quote warning call was removed | The warning test failed: `assert []` |
+| A blank quote string was parsed as JSON | `test_blank_quote_string_is_a_skip_on_the_study_path` and the PR 155 blank probe raised `EdgeStudyError` |
+| `_usable` stopped dropping championship dates | `test_edge_study_drops_a_cup_final_labeled_regular_season` saw game ids `{1, 2, 3, 4}` |
+| Quote columns were removed from `dataset.json` | `test_documented_command_reproduces_synthetic_metrics` failed: points `ci_high` was null |
 
 ### SPO-164 numbers
 
-The committed files under `docs/decisions/SPO-164/` were not regenerated.
+`dataset.json` had no quote column, so the documented command scored 0 picks and 20 skips on every lined market. It is regenerated from `build_rows()`: 110 rows, one book at the stored line and -110 on each lined market. The documented command now matches the rewritten synthetic files. `code_version` is still `95516d0`. The real-results table in `results.md` was not edited.
 
-The synthetic fixture used to omit `prop_book_quotes_*` and let the study path treat the stored -110 as one implicit book. That is the frame behind skips 0, picks 20, and ROI 0.9091. Re-scoring that old frame with this rule would skip every pick, so those three numbers would move. `build_rows` now writes one book at the stored line and the stored price. A fresh synthetic run still prices -110, so those published totals would not move if the study were re-run on the updated fixture.
+Numbers that moved:
+
+| What | Before | After |
+|---|---|---|
+| Lined markets, walk-forward picks | 20 | 20 |
+| Lined markets, walk-forward unposted skips | 0 | 0 |
+| Points ROI in the JSON | `0.9090909090909092` | `0.909090909090909` |
+| Blocks walk-forward unposted skips | 0 | 20 |
+| Blocks real-opener subset unposted skips | 0 | 30 |
+| Blocks validation-with-line unposted skips | 0 | 50 |
+| Blocks picks | 0 | 0 |
+
+The ROI change is the last binary digit. Four decimals are still 0.9091, which is the profit on a -110 winner. Blocks have no line and no quote, so the missing-quote rule counts those rows as skips. Double-double and triple-double stay at 0 picks and 0 skips. Every market stays ineligible.
 
 The real table was built from `book_quotes_at_t`, which writes a JSON string. An empty list was already an unposted skip. That table would move only if the private export has null quote cells. This ticket did not re-run it.
 
-### Same-night games
+### Championship dates
 
-The export row has no Cup competition type and no opponent. Every `regular_season` row on a championship date is dropped, not only the final. The recorded ESPN index has other regular-season games on 2024-12-17 and 2025-12-16. A row already labeled `cup_championship` still goes to `excluded_not_regular`.
+Basketball-Reference and ESPN show the Cup final was the only NBA game on 2023-12-09, 2024-12-17, and 2025-12-16. Events that share the UTC day are the previous US evening. Keying the drop on the date drops only the final for these three seasons. Quarterfinals and semifinals stay. A row already labeled `cup_championship` still goes to `excluded_not_regular`.
+
+### Nits left as the probes lock them
+
+- The JSON text `null` raises `EdgeStudyError`. The export writes `[]`, never that text. `test_pr155_qa.py` requires the raise.
+- A bad quote on the multi-season path raises `EdgeStudyError`, the same error as the study path. The probe requires that.
+- A quote column that exists but is blank still logs `no prop book quote columns`. The probe requires that phrase.
 
 ### pstack steps
 
@@ -89,12 +118,12 @@ The export row has no Cup competition type and no opponent. Every `regular_seaso
 |---|---|
 | `how`, before the edit | Traced both price paths and the cup calendar. The study path kept a stored price and raised on a list. The multi-season path skipped and accepted a list. Championship dates sit inside the windows. |
 | prove-it-works | Unit tests above, four mutations, and the full suite on port 5441. |
-| reflect | The date drop is wider than one game. The warning and the provenance counts make that visible. The line is still not a training input. |
+| reflect | The first write-up treated UTC events as other games that night. Public schedules show those dates had only the final, so the date key is safe for these three seasons. The line is still not a training input. |
 
 ## Follow-ups
 
-A later export that stores the Cup stage, or the known championship game id, can drop the final without dropping the other games that night. 2023-12-09 has no recorded game id in this repo.
+None for the date key on these three seasons. A later season still needs its championship date added to `NBA_CUP_CHAMPIONSHIP_DATES`.
 
 ## Progress notes (for the docs PR)
 
-SPO-168 follow-up: Cup championship dates are excluded from the line-free folds and counted. A missing quote is a skip on both scorers. PR is `feature/SPO-168-cup-and-price-rule` into `dev`.
+SPO-168 follow-up: Cup championship dates are excluded from the line-free folds and counted. Each of those three dates had only the final. A missing quote is a skip on both scorers. The synthetic fixture was regenerated so the documented command matches the synthetic metrics. PR is `feature/SPO-168-cup-and-price-rule` into `dev`.
