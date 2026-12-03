@@ -427,6 +427,7 @@ async def run_injury_season(
     fetch: bool = False,
     league: str = "nba",
     catalog: PlayerCatalog | None = None,
+    catalog_loaded: bool = False,
 ) -> SeasonCoverage:
     """Fetch, parse, and record one season of T-time reports.
 
@@ -450,14 +451,25 @@ async def run_injury_season(
         fetch: With ``dry_run``, download missing T files. Ignored otherwise.
         league: ``nba``.
         catalog: Players for every report in this season. ``None`` loads
-            one catalog here. A backfill run passes the catalog it already
-            loaded so the seasons do not each query ``players``.
+            one catalog here unless ``catalog_loaded`` is true. A backfill
+            run passes the catalog it already loaded so the seasons do not
+            each query ``players``.
+        catalog_loaded: True when the caller already tried to load,
+            including a failed load. A failed load passes ``catalog=None``
+            and this flag, and the season ingests without matching.
 
     Returns:
         The season coverage. ``paused`` means the caller should stop.
     """
-    if catalog is None:
-        catalog = await catalog_from_database(conn, league)
+    if catalog is None and not catalog_loaded:
+        try:
+            catalog = await catalog_from_database(conn, league)
+        except asyncpg.PostgresError as exc:
+            logger.warning(
+                "injury report catalog unavailable (%s)",
+                type(exc).__name__,
+            )
+            catalog = None
     if restart:
         _reset_season(store.root, season)
     games = await load_games(conn, season, league=league)
@@ -706,7 +718,16 @@ async def run_injury_backfill(
     reports: list[SeasonCoverage] = []
     previous_requests = 0
     cache_only = _cache_only(dry_run=dry_run, no_fetch=no_fetch, fetch=fetch)
-    catalog = await catalog_from_database(conn, league)
+    catalog_loaded = False
+    try:
+        catalog = await catalog_from_database(conn, league)
+    except asyncpg.PostgresError as exc:
+        logger.warning(
+            "injury report catalog unavailable (%s)",
+            type(exc).__name__,
+        )
+        catalog = None
+        catalog_loaded = True
     for season in seasons:
         if previous_requests > 0 and not cache_only:
             await clock.sleep(MIN_GAP_SECONDS)
@@ -722,6 +743,7 @@ async def run_injury_backfill(
             fetch=fetch,
             league=league,
             catalog=catalog,
+            catalog_loaded=catalog_loaded,
         )
         reports.append(report)
         previous_requests = report.requests_made

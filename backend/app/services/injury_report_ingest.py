@@ -354,7 +354,9 @@ async def ingest_fetch_results(report: RunReport) -> list[IngestOutcome]:
     A missing database pool returns without writing. Player names are
     not logged. One catalog is loaded for this call and passed to every
     ``ingest_report``, so a new row gets ``bdl_player_id`` and
-    ``match_method``.
+    ``match_method``. A database error while loading the catalog is
+    logged as the error type and the PDFs are still ingested with
+    ``catalog=None``.
 
     Args:
         report: The fetch ``RunReport``. Objects that are not a
@@ -377,7 +379,14 @@ async def ingest_fetch_results(report: RunReport) -> list[IngestOutcome]:
         return []
     outcomes: list[IngestOutcome] = []
     async with db_service._pool.acquire() as conn:
-        catalog = await catalog_from_database(conn, LEAGUE)
+        try:
+            catalog = await catalog_from_database(conn, LEAGUE)
+        except asyncpg.PostgresError as exc:
+            logger.warning(
+                "injury report catalog unavailable (%s)",
+                type(exc).__name__,
+            )
+            catalog = None
         for item in stored:
             try:
                 outcome = await ingest_report(

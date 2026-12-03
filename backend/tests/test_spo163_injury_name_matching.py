@@ -492,6 +492,88 @@ async def test_rematch_is_idempotent_and_touches_two_columns(
     assert second.counts == first.counts
 
 
+def test_kept_count_is_printed_on_the_season_line() -> None:
+    """A refused downgrade is ``kept=N`` after the method counts."""
+    from app.services.injury_report_match import RematchCount, format_rematch_counts
+
+    text = format_rematch_counts(
+        (RematchCount(2023, "exact_team_season", 1),),
+        (RematchCount(2023, "kept", 1),),
+    )
+    assert text == "2023-24 exact_team_season=1 kept=1"
+
+
+def test_hyphenated_g_league_matches_the_feature_reader() -> None:
+    """``G-League`` is G League for the matcher and for the feature count."""
+    from app.ml.absence import _is_g_league
+    from app.ml.load import OfficialReportRow
+    from app.services.injury_report_names import is_g_league
+
+    assert is_g_league("G-League", None) is True
+    assert is_g_league(None, "G League - Two-Way") is True
+    row = OfficialReportRow(
+        "nba",
+        datetime(2024, 1, 15, tzinfo=UTC),
+        1,
+        BOS,
+        "Two, Way",
+        None,
+        "Out",
+        "G-League",
+        None,
+        False,
+        False,
+    )
+    assert _is_g_league(row) is True
+
+
+@pytest.mark.asyncio
+async def test_backfill_stores_pdfs_when_the_catalog_query_fails(
+    db: asyncpg.Connection,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A catalog error does not drop the cached PDFs. The method stays null."""
+    import logging
+
+    import app.backfill.injury_reports as backfill
+    from app.backfill.injury_reports import run_injury_backfill
+
+    async def _boom(_conn: asyncpg.Connection, _league: str) -> object:
+        raise asyncpg.PostgresError("catalog select failed")
+
+    monkeypatch.setattr(backfill, "catalog_from_database", _boom)
+    store = LocalInjuryReportStore(tmp_path / "pdfs")
+    slot = slots_for_tips([TIP_2024])[0]
+    _put(
+        store,
+        slot.filename,
+        _report("11/14/2024", title="Injury Report: 11/14/24 03:30 PM"),
+        datetime(2024, 11, 14, 20, 30, tzinfo=UTC),
+    )
+    with caplog.at_level(logging.WARNING, logger="app.backfill.injury_reports"):
+        await run_injury_backfill(
+            db,
+            seasons=[2024],
+            store=store,
+            clock=FakeClock(),
+            client=None,
+            dry_run=False,
+            no_fetch=True,
+            restart=frozenset(),
+        )
+    rows = await _rows(db)
+    assert rows
+    assert rows[0]["player_raw"] == PLAYER
+    assert rows[0]["bdl_player_id"] is None
+    assert rows[0]["match_method"] is None
+    blob = " ".join(caplog.messages)
+    assert "PostgresError" in blob
+    assert "catalog select failed" not in blob
+    assert "Zzebrafi" not in blob
+
+
 @pytest.mark.asyncio
 async def test_match_method_has_no_check_constraint(db: asyncpg.Connection) -> None:
     """ambiguous is plain text. No migration is required to store it."""

@@ -113,15 +113,14 @@ class MatchDecision:
 
 
 def is_g_league(reason: str | None, category: str | None) -> bool:
-    """True when the reason or the category contains ``g league``.
+    """True when the reason or the category says G League.
 
-    The two strings are joined and casefolded. Nothing else changes.
-    A hyphen is not a space, so ``G-League`` is false. ``G League``
-    and ``G League - Two-Way`` are true. Two-way and on-assignment
-    rows use the spaced phrase.
+    The two strings are joined and casefolded. ``G League``,
+    ``G-League``, and ``G League - Two-Way`` are true. The feature
+    counter uses this same check.
     """
     text = f"{category or ''} {reason or ''}".casefold()
-    return "g league" in text
+    return "g league" in text or "g-league" in text
 
 
 def report_name_keys(player_raw: str) -> tuple[NameKey, ...]:

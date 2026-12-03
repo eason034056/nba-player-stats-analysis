@@ -1,16 +1,20 @@
 """Re-match stored official injury rows to the players table.
 
-Run from the repository root::
+Run from the repository root, the same way as the cache ingest script::
 
     python -m backend.scripts.rematch_injury_reports --dry-run
     python -m backend.scripts.rematch_injury_reports
 
+That module path is the one command. It works in the repository root.
+It does not import when the working directory is ``backend/``.
+
 The catalog is loaded once. ``--dry-run`` prints one line per season
 with counts by ``match_method`` and writes nothing. A second run without
 ``--dry-run`` changes nothing. The only injury columns written are
-``bdl_player_id`` and ``match_method``. A row whose method is ``held``
-stays held. The printout is counts, not names. The database URL is
-never printed.
+``bdl_player_id`` and ``match_method``. A stored player id is kept when
+this pass would clear it, and the season line then includes ``kept=N``.
+A row whose method is ``held`` stays held. The printout is counts, not
+names. The database URL is never printed.
 """
 
 from __future__ import annotations
@@ -31,7 +35,10 @@ from app.dsn import redact_secrets  # noqa: E402
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m backend.scripts.rematch_injury_reports",
-        description="Re-match stored injury-report rows to players.",
+        description=(
+            "Re-match stored injury-report rows. "
+            "Run from the repository root."
+        ),
     )
     parser.add_argument(
         "--dry-run",
@@ -66,7 +73,7 @@ async def _run(*, dry_run: bool) -> int:
     finally:
         await conn.close()
     print(f"dry_run={str(dry_run).lower()} updated={report.updated}")
-    print(format_rematch_counts(report.counts))
+    print(format_rematch_counts(report.counts, report.kept))
     return 0
 
 

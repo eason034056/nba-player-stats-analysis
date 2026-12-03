@@ -11,7 +11,11 @@ New injury-report rows from the backfill, the cache ingest script, and the sched
 
 Six nickname aliases were added. A step with two or more candidates stores `ambiguous` or `ambiguous_g_league` and a null id. A step with nobody stores `unmatched` or `unmatched_g_league`. `match_method` is unconstrained `TEXT`, so there is no new migration. Migration `007` stays the newest on `dev`.
 
-`python -m backend.scripts.rematch_injury_reports` re-matches rows that are already stored. It updates only `bdl_player_id` and `match_method` on `nba_injury_report_rows`. A matched id is upserted into `players` first because of the foreign key. `--dry-run` prints per-season counts and writes nothing, including no player upsert. A second run updates nothing. A row whose method is `held` is counted and left alone. This was not run against a real database.
+Run from the repository root, the same way as `python -m backend.scripts.ingest_injury_reports`:
+
+`python -m backend.scripts.rematch_injury_reports`
+
+That module path does not import when the working directory is `backend/`. It updates only `bdl_player_id` and `match_method` on `nba_injury_report_rows`. A matched id is upserted into `players` first because of the foreign key. A stored non-null id is kept when this pass would clear it, and the season line includes `kept=N`. `--dry-run` prints per-season counts and writes nothing, including no player upsert. A second run updates nothing. A row whose method is `held` is counted and left alone. This was not run against a real database. A database error while loading the catalog logs the error type and the fetched PDFs are still ingested.
 
 ## Changes
 
@@ -21,7 +25,9 @@ Six nickname aliases were added. A step with two or more candidates stores `ambi
 | Scheduler | `backend/app/services/injury_report_ingest.py` | `ingest_fetch_results` loads one catalog and passes it to every `ingest_report` |
 | Cache CLI | `backend/scripts/ingest_injury_reports.py` | Loads one catalog and passes it to `ingest_store` |
 | Aliases and ties | `backend/app/services/injury_report_names.py` | Six aliases. Two or more candidates return `ambiguous` / `ambiguous_g_league` |
-| Re-match | `backend/app/services/injury_report_match.py`, `backend/scripts/rematch_injury_reports.py` | Idempotent pass over stored named rows. Dry run prints counts |
+| Re-match | `backend/app/services/injury_report_match.py`, `backend/scripts/rematch_injury_reports.py` | Idempotent pass. A stored id is not cleared. Dry run prints counts, including `kept=N` |
+| Catalog error | `injury_report_ingest.py`, `injury_reports.py` | A database error while loading the catalog logs the error type and ingest continues with no catalog |
+| Misses | `injury_report_monitor.py`, `absence.py`, `injury_report_names.py` | `ambiguous` counts with `unmatched`. `G-League` matches the feature check |
 | Tests | `backend/tests/test_spo163_injury_name_matching.py` | Wiring, aliases, ambiguous vs unmatched, re-match |
 | Existing tests | `test_spo151_qa_pr131.py`, `test_spo152_injury_report_monitoring.py`, `test_spo160_injury_report_backfill.py` | Two-candidate method is `ambiguous`. Scheduler source check looks inside `ingest_fetch_results`. Coverage marker is `wired`. The season spy expects one catalog |
 
@@ -52,14 +58,15 @@ Checked on purpose:
 ## Follow-ups
 
 - The 403 previous-hour fallback was not added. One real T file returned 403 while the previous hour existed, but the change is not small. Coverage and the done marker are keyed by the T URL. `test_only_decision_time_urls_are_requested` asserts that exact URL set. A second `fetch_urls` call changes request counts, the pause, and the 403 streak. Midnight rolls into the previous day's 11PM, and DST needs its own cases.
-- Re-match was not run on a real database. The local command is below. `--dry-run` first.
-- `unmatched_name_rate_alert` is still a stub. It returns `None` whether or not methods are populated.
-- `INJURY_PDF_FETCH_ENABLED` stays off.
+- Re-match was not run on a real database. From the repository root, `--dry-run` first:
 
 ```text
 python -m backend.scripts.rematch_injury_reports --dry-run
 python -m backend.scripts.rematch_injury_reports
 ```
+
+- `unmatched_name_rate_alert` still returns `None`. `unresolved_name_count` counts `ambiguous` with `unmatched`.
+- `INJURY_PDF_FETCH_ENABLED` stays off.
 
 ## Progress notes (for the docs PR)
 
@@ -67,6 +74,6 @@ SPO-163 wires `catalog_from_database` into the injury backfill, `scripts/ingest_
 
 Six aliases map report nicknames onto the folded catalog name. A tie is `ambiguous` or `ambiguous_g_league` with a null id. No candidate stays `unmatched` or `unmatched_g_league`. `match_method` has no check constraint, so no migration was added after `007`.
 
-`python -m backend.scripts.rematch_injury_reports` fills existing rows. It writes only `bdl_player_id` and `match_method` on the injury table, skips `held`, and `--dry-run` writes nothing. It was not run against a real database.
+From the repository root, `python -m backend.scripts.rematch_injury_reports` fills existing rows. It writes only `bdl_player_id` and `match_method` on the injury table, keeps a stored id when the new answer would clear it, skips `held`, and `--dry-run` writes nothing. It was not run against a real database. A catalog query error does not drop PDFs that were already fetched. `ambiguous` counts with `unmatched` as an unresolved name. `G-League` and `G League` use one check.
 
 A previous-hour retry when a T PDF returns 403 was skipped. It would change the T-only URL contract, the done marker, and the fetcher's pause accounting.

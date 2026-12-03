@@ -22,6 +22,10 @@ from pathlib import Path
 import asyncpg
 
 from app.services.injury_report_names import (
+    AMBIGUOUS,
+    AMBIGUOUS_G_LEAGUE,
+    UNMATCHED,
+    UNMATCHED_G_LEAGUE,
     CatalogPlayer,
     PlayerCatalog,
     is_g_league,
@@ -110,6 +114,12 @@ RETURNING 1
 # QA rows keep this method. Re-ingest already leaves it alone.
 _HELD = "held"
 
+# A null id with one of these methods may be filled later. A stored
+# non-null id is still never replaced by null.
+_REOPENABLE = frozenset(
+    {UNMATCHED, UNMATCHED_G_LEAGUE, AMBIGUOUS, AMBIGUOUS_G_LEAGUE}
+)
+
 
 @dataclass(frozen=True)
 class RematchCount:
@@ -131,10 +141,12 @@ class RematchReport:
     ``updated`` is how many injury rows changed ``bdl_player_id`` or
     ``match_method``. A dry run and a second run both report 0.
     ``counts`` is the method each named row would have after the pass.
+    ``kept`` counts rows whose stored id this pass refused to clear.
     """
 
     updated: int
     counts: tuple[RematchCount, ...]
+    kept: tuple[RematchCount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -290,26 +302,55 @@ def season_start_year(game_date: date) -> int:
     return game_date.year - 1
 
 
-def format_rematch_counts(counts: tuple[RematchCount, ...]) -> str:
+def format_rematch_counts(
+    counts: tuple[RematchCount, ...],
+    kept: tuple[RematchCount, ...] = (),
+) -> str:
     """One line per season, methods in name order. The text has no player name.
 
-    An empty ``counts`` is the line ``rows=0``. A season is printed as
-    ``2024-25``, then ``method=rows`` pairs separated by spaces.
+    An empty ``counts`` and empty ``kept`` is the line ``rows=0``. A
+    season is printed as ``2024-25``, then ``method=rows`` pairs
+    separated by spaces. ``kept=N`` is appended when this pass refused
+    to clear a stored player id.
     """
-    if not counts:
+    if not counts and not kept:
         return "rows=0"
     grouped: dict[int, list[RematchCount]] = {}
     for item in counts:
         grouped.setdefault(item.season, []).append(item)
+    kept_by_season = {item.season: item.rows for item in kept}
     lines: list[str] = []
-    for season in sorted(grouped):
+    for season in sorted(set(grouped) | set(kept_by_season)):
         parts = [
             f"{item.match_method}={item.rows}"
-            for item in sorted(grouped[season], key=lambda item: item.match_method)
+            for item in sorted(
+                grouped.get(season, []), key=lambda item: item.match_method
+            )
         ]
+        kept_n = kept_by_season.get(season, 0)
+        if kept_n:
+            parts.append(f"kept={kept_n}")
         label = f"{season}-{(season + 1) % 100:02d}"
         lines.append(f"{label} {' '.join(parts)}")
     return "\n".join(lines)
+
+
+def _may_replace(
+    stored_id: int | None,
+    stored_method: str | None,
+    new_id: int | None,
+) -> bool:
+    """True when the new decision may be written on this row.
+
+    A non-null ``stored_id`` is never replaced by a null id. A null
+    stored id may be filled. An unresolved method may be replaced.
+    A new decision that names a player may replace a stored id.
+    """
+    if stored_id is not None and new_id is None:
+        return False
+    if stored_id is None or stored_method in _REOPENABLE or new_id is not None:
+        return True
+    return False
 
 
 async def rematch_injury_rows(
@@ -323,9 +364,12 @@ async def rematch_injury_rows(
 
     ``rematch_injury_rows`` reads every named injury row for ``league``.
     A row whose ``match_method`` is ``held`` is counted and not updated.
-    Any other row is matched again. ``dry_run`` true does not update and
-    does not insert into ``players``. A second call updates nothing,
-    because the stored values already equal the decisions.
+    Any other row is matched again. A stored non-null id is kept when
+    this pass would clear it, and that row is counted as ``kept``.
+    A null id, an unresolved method, or a new non-null id may be written.
+    ``dry_run`` true does not update and does not insert into ``players``.
+    A second call updates nothing, because the stored values already
+    equal the decisions that this pass is allowed to write.
 
     Args:
         conn: An open connection. The caller owns it.
@@ -339,6 +383,7 @@ async def rematch_injury_rows(
     rows = await conn.fetch(_ALL_NAMED_ROWS, league)
     by_id = {player.bdl_player_id: player for player in catalog.players}
     tallies: dict[tuple[int, str], int] = {}
+    kept: dict[int, int] = {}
     pending: list[tuple[int, int | None, str]] = []
     for row in rows:
         if row["season"] is None:
@@ -356,11 +401,17 @@ async def rematch_injury_rows(
             g_league=is_g_league(row["reason"], row["category"]),
         )
         method = decision.match_method
+        stored_id = row["bdl_player_id"]
+        stored_method = row["match_method"]
+        if not _may_replace(stored_id, stored_method, decision.bdl_player_id):
+            if isinstance(stored_method, str):
+                tallies[(season, stored_method)] = (
+                    tallies.get((season, stored_method), 0) + 1
+                )
+            kept[season] = kept.get(season, 0) + 1
+            continue
         tallies[(season, method)] = tallies.get((season, method), 0) + 1
-        if (
-            row["bdl_player_id"] != decision.bdl_player_id
-            or row["match_method"] != method
-        ):
+        if stored_id != decision.bdl_player_id or stored_method != method:
             pending.append((row["id"], decision.bdl_player_id, method))
     updated = 0
     if pending and not dry_run:
@@ -388,13 +439,17 @@ async def rematch_injury_rows(
         RematchCount(season, method, total)
         for (season, method), total in sorted(tallies.items())
     )
+    kept_counts = tuple(
+        RematchCount(season, "kept", total) for season, total in sorted(kept.items())
+    )
     logger.info(
-        "injury_report_rematch rows=%s updated=%s dry_run=%s",
+        "injury_report_rematch rows=%s updated=%s kept=%s dry_run=%s",
         len(rows),
         updated,
+        sum(item.rows for item in kept_counts),
         dry_run,
     )
-    return RematchReport(updated=updated, counts=counts)
+    return RematchReport(updated=updated, counts=counts, kept=kept_counts)
 
 
 async def _seasons_by_game(
