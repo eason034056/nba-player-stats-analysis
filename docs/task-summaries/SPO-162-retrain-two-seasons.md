@@ -91,7 +91,7 @@ Keep the box-score arm. Validation has 2 game dates and the rule needs at least 
 
 Train rows 6. Validation rows 5. Shared scored rows 4. Max train date 2026-01-15. Min validation date 2026-01-16. Points MAE 10 and pinball 5 for every arm and for the naive mean. Rebounds MAE 0. Double-double Brier 0.25. Triple-double Brier is (1/6) squared; the printed gap versus the naive rate is about 1e-17 and the rule treats anything under 1e-9 as a tie. Strict scored injury share 0.5, game-odds share 0, prop-line share 1. Exclude-exact-T prop-line share is 0 on 2024-25 and on 2025-26. `exact_t_is_load_bearing` is true on this toy file. `tip_admission_worth_a_ticket` is false. Placeholder game-odds share 1.
 
-`synthetic_metrics.json` records `code_version` as the short SHA of the commit that added the trainer. The file has aggregates only. It has no player id and no database URL.
+`synthetic_metrics.json` records `code_version` `3f838b4`. The file has aggregates only. It has no player id and no database URL. The printed sentence also says the exactly-T exclusion is not the baseline and that flag stays off.
 
 ## Mutation check
 

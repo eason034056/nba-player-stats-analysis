@@ -18,13 +18,13 @@ DATABASE_URL="" python -m app.ml.retrain_two_seasons \
   --report ../docs/decisions/SPO-162/synthetic_report.md
 ```
 
-The run used scikit-learn 1.9.1. It did not query a database. Recommendation: `keep_box_score`. Train rows 6. Validation rows 5. Shared scored rows 4. Train dates end 2026-01-15. Validation dates start 2026-01-16. Validation game dates: 2, which is below the gate of 8.
+The run used scikit-learn 1.9.1. It did not query a database. `code_version` is `3f838b4`. Recommendation: `keep_box_score`. The printed sentence also says the exactly-T exclusion is not the baseline and that flag stays off. Train rows 6. Validation rows 5. Shared scored rows 4. Train dates end 2026-01-15. Validation dates start 2026-01-16. Validation game dates: 2, which is below the gate of 8.
 
 Every sum-market interval against the naive mean and against the box-score arm is 0. A tie is not a win. Triple-double Brier differs from the naive rate by about 1e-17. That is floating-point dust. The rule treats a gap smaller than 1e-9 as a tie.
 
 Strict scored rows: injury share 0.5, game-odds share 0, prop-line share 1 (points only, standing in for `snapshot_at <= T`). The exclude-exact-T file clears those prop columns, so that share is 0 on both seasons. `exact_t_is_load_bearing` is true on this toy file and `tip_admission_worth_a_ticket` is false. Placeholder scored rows: game-odds share 1. The placeholder flag did not change the prop column. Arm (b) is fit as specified and is not tuned. The official injury rows on the real database currently have no player ids.
 
-Full lines are in `synthetic_report.md`. `code_version` in the JSON is the short SHA of the commit that added this trainer. Re-run the command on that commit if the field still says a placeholder.
+Full lines are in `synthetic_report.md`. The JSON `code_version` is the short SHA of the commit that set the prop clock, `3f838b4`.
 
 ## PENDING — real database
 
