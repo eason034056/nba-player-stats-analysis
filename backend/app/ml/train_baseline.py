@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
-from app.dsn import redact_secrets
+from app.dsn import mask_schemeless_userinfo, redact_scheme_secrets, redact_secrets
 from app.ml.baseline import (
     BINARY_MARKETS,
     SEED,
@@ -129,24 +129,35 @@ _ENV_ASSIGNMENT = re.compile(
     r"(?P<eq>\s*=\s*)(?P<value>[^\s&;#]+)"
 )
 # Whole ``_``-separated parts. ``MY_TOKENIZER`` does not contain the part
-# ``TOKEN``. ``PASSWORDLESS`` is not ``PASSWORD``. ``KEY`` is not a part:
-# ``PRIMARY_KEY`` is not a secret. ``ACCESS_KEY_ID`` and ``API_KEY`` are
-# compounds below. ``pass`` is not here, so ``pass = 3`` stays a counter.
+# ``TOKEN``. ``PASSWORDLESS`` is not ``PASSWORD``. ``KEY`` and ``KEYS`` are
+# not parts: ``PRIMARY_KEY`` is not a secret. Plurals of the secret words
+# are parts, so ``PASSWORDS`` matches. ``ACCESS_KEY_ID``, ``API_KEY``, and
+# ``API_KEYS`` are compounds below. ``pass`` is not here, so ``pass = 3``
+# stays a counter.
 _SECRET_NAME_PARTS = frozenset(
-    {"PASSWORD", "SECRET", "TOKEN", "PWD", "APIKEY", "PGPASSWORD"}
+    {
+        "PASSWORD",
+        "PASSWORDS",
+        "SECRET",
+        "SECRETS",
+        "TOKEN",
+        "TOKENS",
+        "PWD",
+        "PWDS",
+        "APIKEY",
+        "APIKEYS",
+        "PGPASSWORD",
+        "PGPASSWORDS",
+    }
 )
 _SECRET_NAME_COMPOUNDS = (
     ("ACCESS", "KEY", "ID"),
     ("API", "KEY"),
+    ("API", "KEYS"),
 )
 # Recorded commands only. ``dsn.redact_secrets`` does not use this pattern.
 _PROVENANCE_KEYWORD = re.compile(
     r"(?i)(\b(?:password|passwd|pwd|pass|token|api_key|api-key)=)([^&\s#]+)"
-)
-# ``user:password@host`` with no scheme. The user must start with a letter,
-# so ``12:30@venue`` does not match.
-_SCHEMELESS_USERINFO = re.compile(
-    r"(?P<user>[A-Za-z_][A-Za-z0-9_.%-]*):(?P<password>[^@\s/:]+)@"
 )
 _FALSE_EXPORT_WORDS = {"false", "0", "no"}
 _TRUE_EXPORT_WORDS = {"true", "1", "yes"}
@@ -217,8 +228,9 @@ def _env_name_is_fully_secret(name: str) -> bool:
 
     Parts are split on ``_`` and compared whole. ``MY_TOKEN`` matches.
     ``MY_TOKENIZER``, ``DONKEY``, ``HOCKEY``, ``PRIMARY_KEY``, and
-    ``PASSWORDLESS`` do not. ``AWS_ACCESS_KEY_ID`` and ``API_KEY`` match
-    as compounds. ``PGPASSWORD`` is one part.
+    ``PASSWORDLESS`` do not. ``AWS_ACCESS_KEY_ID``, ``API_KEY``, and
+    ``MY_API_KEYS`` match as compounds. A plural part such as
+    ``PASSWORDS`` or ``TOKENS`` matches too. ``PGPASSWORD`` is one part.
     """
     parts = tuple(part for part in name.upper().split("_") if part)
     if any(part in _SECRET_NAME_PARTS for part in parts):
@@ -237,36 +249,15 @@ def _env_name_is_url(name: str) -> bool:
     return upper == "DATABASE_URL" or upper.endswith(("_URL", "_DSN"))
 
 
-def _mask_schemeless_userinfo(match: re.Match[str]) -> str:
-    """Replace a scheme-less DSN password.
-
-    A digit-only password is a clock or a jersey (``12:30@``, ``player:23@``).
-    A letter-only password in front of a dotted host with no port and no
-    path is an address (``Alice:bob@example.com``, ``mailto:user@host``).
-    """
-    password = match.group("password")
-    if password.isdigit():
-        return match.group(0)
-    rest = match.string[match.end() :]
-    host_match = re.match(r"[A-Za-z0-9.-]+", rest)
-    host = host_match.group(0) if host_match else ""
-    tail = rest[len(host) :]
-    has_port_or_path = tail.startswith((":", "/"))
-    if password.isalpha() and "." in host and not has_port_or_path:
-        return match.group(0)
-    return f"{match.group('user')}:***@"
-
-
 def _redact_provenance(text: str) -> str:
-    """Mask passwords in text that is written into provenance.
+    """Mask passwords in text that is written into provenance or stderr.
 
-    ``redact_secrets`` masks a scheme URL and ``password=`` only. Shared
-    log lines keep using that. A recorded command also masks
-    ``user:password@host`` and ``pwd=``, ``pass=``, ``passwd=``, ``token=``,
-    ``api_key=``, and ``api-key=``.
+    ``redact_secrets`` masks a scheme URL, ``password=``, and a scheme-less
+    ``user:password@host`` (clocks and mailbox-shaped text stay). A recorded
+    command and a failed ``--out`` write also mask ``pwd=``, ``pass=``,
+    ``passwd=``, ``token=``, ``api_key=``, and ``api-key=``.
     """
-    masked = redact_secrets(text)
-    masked = _SCHEMELESS_USERINFO.sub(_mask_schemeless_userinfo, masked)
+    masked = mask_schemeless_userinfo(redact_secrets(text))
     return _PROVENANCE_KEYWORD.sub(r"\1***", masked)
 
 
@@ -341,9 +332,12 @@ def _mask_code_version_token(value: str) -> str:
 
     The field stores ``unknown`` for a rejected value. The command stores
     ``***`` so the rejected text is not in the command either. A redacted
-    URL is stored in both, because the host is not the secret.
+    URL is stored in both, because the host is not the secret. Leading and
+    trailing whitespace is stripped first, the same way
+    :func:`resolve_code_version` strips the stored field. ``v1.2.3\\n``
+    is therefore ``v1.2.3`` in both places.
     """
-    stored = _stored_code_version(value)
+    stored = _stored_code_version(value.strip())
     if stored == "unknown":
         return "***"
     return stored
@@ -1107,7 +1101,7 @@ class _OutputPath(os.PathLike[str]):
         that was opened. ``pass=3``, ``token=abc``, and ``user:pw@host``
         are unchanged here. A scheme URL loses its password.
         """
-        return redact_secrets(self._source)
+        return redact_scheme_secrets(self._source)
 
     def __format__(self, spec: str) -> str:
         """Text of ``f"{path}"``, including the ``wrote`` line.
@@ -1243,7 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         write_metrics(metrics, args.out)
     except (BaselineError, OSError, ValueError, json.JSONDecodeError) as exc:
-        print(redact_secrets(str(exc)), file=sys.stderr)
+        print(_redact_provenance(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(metrics))
     print(f"wrote {args.out}")

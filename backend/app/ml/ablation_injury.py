@@ -35,7 +35,6 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
-from app.dsn import redact_secrets
 from app.ml.absence import (
     ABSENCE_FEATURE_COLUMNS,
     INFO_STANDIN,
@@ -69,6 +68,7 @@ from app.ml.train_baseline import (
     SUM_MARKETS,
     FittedBaseline,
     _missing_columns,
+    _redact_provenance,
     _params,
     _predict_probability,
     _predict_regression,
@@ -1182,7 +1182,7 @@ def main(argv: list[str] | None = None) -> int:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(render_report(payload), encoding="utf-8")
     except (AblationError, BaselineError, OSError, ValueError, json.JSONDecodeError) as exc:
-        print(redact_secrets(str(exc)), file=sys.stderr)
+        print(_redact_provenance(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(payload))
     print(f"wrote {args.out}")
