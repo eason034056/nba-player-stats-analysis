@@ -35,6 +35,7 @@ from app.models.schemas import (
     EventReadsResponse,
     PropRead,
 )
+from app.services.model_eligibility import gate_model_projection
 from app.services.bulk_props import (
     BulkPropsQueryFailed,
     BulkPropsStoreUnavailable,
@@ -310,8 +311,21 @@ def _read_for_player(
     home_team: str | None,
     away_team: str | None,
     injury_entries: list[dict[str, Any]] | None = None,
+    projected_value: float | None = None,
 ) -> PropRead:
-    """Build one read. The player is returned even when every score is null."""
+    """Build one read. The player is returned even when every score is null.
+
+    ``projected_value`` is a raw model number. It reaches the blend only
+    when ``gate_model_projection`` says this market is eligible. The
+    checked-in record marks every market ineligible, so the blend sees
+    no projection. ``model_gate`` on the read says why.
+    """
+    gated = gate_model_projection(
+        "nba",
+        market,
+        projected_value=projected_value,
+        line=player.line,
+    )
     metric = _MARKET_TO_METRIC.get(market)
     if metric is None:
         return PropRead(
@@ -322,6 +336,7 @@ def _read_for_player(
             combined_probability=None,
             tier=None,
             signals=None,
+            model_gate=gated.model_gate,
         )
     stats = csv_service.get_player_stats(
         player_name=player.player,
@@ -344,6 +359,7 @@ def _read_for_player(
             combined_probability=None,
             tier=None,
             signals=None,
+            model_gate=gated.model_gate,
         )
     values = _recent_stat_values(stats.get("game_logs") or [])
     last10 = values[-10:] if len(values) >= 10 else None
@@ -356,7 +372,7 @@ def _read_for_player(
         bookmakers=bookmakers,
         last10_values=last10,
         history_rate=rate,
-        projected_value=None,
+        projected_value=gated.projected_value,
         opponent_rank=ranks["opponent_rank"],
         opponent_position_rank=ranks["opponent_position_rank"],
         injury_status=injury_status,
@@ -369,6 +385,7 @@ def _read_for_player(
         combined_probability=combined,
         tier=read_tier(combined),
         signals=signals,
+        model_gate=gated.model_gate,
     )
 
 

@@ -8,9 +8,11 @@ Defines all API request and response data structures
 
 import math
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Any, Dict, List, Literal, Optional
 from datetime import datetime
+
+from app.services.model_eligibility import NO_RECORDED_EDGE
 
 
 # ==================== Health Check ====================
@@ -56,8 +58,11 @@ class TopRead(BaseModel):
     - market: Odds API market key (player_points), not the CSV metric (points)
     - side: Stored direction, over or under
     - line: Modal bookmaker line
-    - probability: Chosen-side historical rate, from 0 to 1
+    -     probability: Chosen-side historical rate, from 0 to 1
     """
+
+    model_config = ConfigDict(protected_namespaces=())
+
     player: str = Field(..., description="Player name")
     market: str = Field(
         ...,
@@ -67,6 +72,13 @@ class TopRead(BaseModel):
     side: Literal["over", "under"] = Field(..., description="Stored pick side")
     line: float = Field(..., description="Modal bookmaker line")
     probability: float = Field(..., description="Chosen-side historical probability (0-1)")
+    model_gate: str = Field(
+        default=NO_RECORDED_EDGE,
+        description=(
+            "Why a model number is or is not behind this read. "
+            "The default means the checked-in record has no edge versus the line."
+        ),
+    )
 
     @field_validator("line", "probability")
     @classmethod
@@ -614,6 +626,9 @@ class DailyPick(BaseModel):
     - bookmakers_count: Distinct bookmakers that posted this player on this market
     - all_lines: One main line per bookmaker, sorted. Alternate rungs are not repeated.
     """
+
+    model_config = ConfigDict(protected_namespaces=())
+
     player_name: str = Field(..., description="Player name")
     player_team: str = Field(default="", description="Player's team (short name)")
     player_team_code: str = Field(default="", description="Player's team code")
@@ -639,9 +654,20 @@ class DailyPick(BaseModel):
         description="One main line per bookmaker",
     )
 
-    # Projection fields stay optional. Nothing writes them until a model does.
-    # The betting line is not stored here.
-    has_projection: bool = Field(default=False, description="True only when a projection value is present")
+    # Projection fields stay empty unless gate_model_projection says the
+    # market is eligible. The betting line is not stored here.
+    has_projection: bool = Field(
+        default=False,
+        description="True only when an eligible model wrote a projection value",
+    )
+    model_gate: str = Field(
+        default=NO_RECORDED_EDGE,
+        description=(
+            "Why a model number is or is not on this pick. "
+            "ineligible: no recorded edge vs line means the checked-in record "
+            "does not say this market beats the line."
+        ),
+    )
     projected_value: Optional[float] = Field(
         default=None,
         description="Projected stat for this metric. Null when no model has written one."
@@ -988,6 +1014,8 @@ class PropRead(BaseModel):
     has a null tier. Doubtful keeps a number. The player is still present.
     """
 
+    model_config = ConfigDict(protected_namespaces=())
+
     player: str = Field(..., description="Player name as stored on the snapshot")
     market: str = Field(..., description="Market key, for example player_points")
     line: float = Field(..., description="Modal consensus of one line per bookmaker. Same rule as bulk props")
@@ -1016,6 +1044,13 @@ class PropRead(BaseModel):
         description=(
             "Signals for side. The projection slot is omitted. "
             "Null when side is null"
+        ),
+    )
+    model_gate: str = Field(
+        default=NO_RECORDED_EDGE,
+        description=(
+            "Why a model number is or is not in this read's blend. "
+            "The default means the checked-in record has no edge versus the line."
         ),
     )
 

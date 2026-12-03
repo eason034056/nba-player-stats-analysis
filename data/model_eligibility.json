@@ -1,0 +1,146 @@
+{
+  "nba": {
+    "player_points": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_rebounds": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_threes": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_steals": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_blocks": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_frees_made": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_field_goals": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_points_rebounds": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_points_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_rebounds_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_points_rebounds_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_double_double": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_triple_double": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    }
+  },
+  "wnba": {
+    "player_points": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_rebounds": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_threes": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_steals": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_blocks": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_frees_made": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_field_goals": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_points_rebounds": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_points_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_rebounds_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_points_rebounds_assists": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_double_double": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    },
+    "player_triple_double": {
+      "eligible": false,
+      "evidence": null,
+      "recorded_at": null
+    }
+  }
+}
