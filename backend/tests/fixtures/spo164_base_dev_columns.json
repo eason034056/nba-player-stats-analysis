@@ -1,0 +1,5 @@
+{
+  "source_commit": "19b7725d774ab21b77b02c3ab9875ed079b9e3a4",
+  "output_columns": "OUTPUT_COLUMNS = (\n    IDENTITY_COLUMNS\n    + COUNT_COLUMNS\n    + form_column_names()\n    + ODDS_COLUMNS\n    + ABSENCE_FEATURE_COLUMNS\n    + (\"is_starter\", \"player_injury_status\")\n    + OFFICIAL_COUNT_COLUMNS\n    + label_column_names()",
+  "prop_snapshot_sql": "PROP_SNAPSHOT_SQL = \"\"\"\nSELECT p.league, p.bdl_game_id, p.bdl_player_id, p.book_key, p.market,\n       p.snapshot_kind, p.snapshot_at, p.line\nFROM player_prop_snapshots p\nJOIN games g ON g.league = p.league AND g.bdl_game_id = p.bdl_game_id\nWHERE p.league = $1\n  AND g.season = $2\n  AND p.snapshot_at IS NOT NULL\nORDER BY p.bdl_game_id, p.bdl_player_id, p.market, p.book_key, p.snapshot_at\n"
+}
