@@ -307,22 +307,28 @@ def injury_coverage_by_season(frame: pd.DataFrame) -> list[dict[str, object]]:
 
 
 def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str, object]]:
-    """Return paired MAE of the model and of the last-10 mean.
+    """Return paired MAE of the model and of the naive baseline.
 
     A row counts for a sum market only when ``actual``, ``predicted``, and
     ``naive_last10`` are all present. The two means use that same set of
-    rows. A missing last-10 is left out of both means. It is not filled
-    with zero. Binary markets are omitted. A paired row must set
-    ``last10_pregame`` true. :func:`prediction_records` sets that flag
-    only when every component came from a ``*_last_10`` column. A last-5
-    fallback does not. A row that does not say so raises.
+    rows. A missing baseline is left out of both means. It is not filled
+    with zero. Binary markets are omitted.
+
+    ``naive_last10`` is the last-10 mean, or the last-5 mean when last-10
+    is empty. A paired row must be one of those shifted pre-game windows
+    (earlier played games only, current game excluded). ``last10_pregame``
+    true means every component came from a ``*_last_10`` column. A last-5
+    fallback is accepted only when :func:`_shifted_last5` says the stored
+    number is that shifted ``*_last_5`` window. A row that is neither
+    window raises.
 
     Args:
         records: Prediction records from :func:`prediction_records`.
 
     Returns:
-        One block per sum market, with ``mae``, ``naive_last10_mae``, and
-        ``row_count``.
+        One block per sum market, with ``mae``, ``naive_last10_mae``,
+        ``row_count``, and ``last5_fallback_row_count``. The fallback
+        count is how many paired rows used last-5 instead of last-10.
     """
     grouped: dict[str, list[Mapping[str, object]]] = {market: [] for market in SUM_MARKETS}
     for record in records:
@@ -339,19 +345,28 @@ def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str
             and _json_number(row.get("naive_last10")) is not None
         ]
         if not paired:
-            blocks[market] = {"mae": None, "naive_last10_mae": None, "row_count": 0}
+            blocks[market] = {
+                "mae": None,
+                "naive_last10_mae": None,
+                "row_count": 0,
+                "last5_fallback_row_count": 0,
+            }
             continue
         model_error = 0.0
         naive_error = 0.0
+        fallback_rows = 0
         for row in paired:
             actual = _json_number(row["actual"])
             predicted = _json_number(row["predicted"])
             naive = _json_number(row["naive_last10"])
             assert actual is not None and predicted is not None and naive is not None
-            if row.get("last10_pregame") is not True:
+            window = _accepted_baseline_window(row, market)
+            if window is None:
                 raise MultiseasonError(
                     "the last-10 mean must be the shifted pre-game window"
                 )
+            if window == "last5":
+                fallback_rows += 1
             model_error += abs(actual - predicted)
             naive_error += abs(actual - naive)
         count = len(paired)
@@ -359,8 +374,57 @@ def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str
             "mae": model_error / count,
             "naive_last10_mae": naive_error / count,
             "row_count": count,
+            "last5_fallback_row_count": fallback_rows,
         }
     return blocks
+
+
+def _recomputed_last10(row: Mapping[str, object], market: str) -> float | None:
+    """Return the sum of ``*_last_10`` when every component column has a number.
+
+    None means this row has nothing to recompute. A missing key, or a key
+    whose cell is null, is that case. Callers then keep the flag-only
+    path. A null cell is not filled with zero.
+    """
+    components = NAIVE_COMPONENTS.get(market)
+    if not components:
+        return None
+    if any(f"{stat}_last_10" not in row for stat in components):
+        return None
+    total = 0.0
+    for stat in components:
+        value = _json_number(row.get(f"{stat}_last_10"))
+        if value is None:
+            return None
+        total += value
+    return total
+
+
+def _accepted_baseline_window(row: Mapping[str, object], market: str) -> str | None:
+    """Return ``last10`` or ``last5`` when the baseline is a shifted window.
+
+    ``last10_pregame`` true, with no conflicting ``naive_window``, is the
+    last-10 attestation from :func:`prediction_records`. When every
+    ``*_last_10`` column on the row has a number, the stored
+    ``naive_last10`` must match that sum within ``1e-9``. A mismatch is
+    rejected. A row with no last-10 columns still uses the flag alone.
+    A last-5 fallback is accepted only when :func:`_shifted_last5`
+    confirms the columns. Anything else is rejected, including a last-5
+    label whose number is not the shifted window.
+    """
+    label = row.get("naive_window")
+    if row.get("last10_pregame") is True and label in (None, "last10"):
+        recomputed = _recomputed_last10(row, market)
+        if recomputed is not None:
+            stored = _json_number(row.get("naive_last10"))
+            if stored is None or not math.isclose(
+                stored, recomputed, rel_tol=0.0, abs_tol=1e-9
+            ):
+                return None
+        return "last10"
+    if label in (None, "last5") and _shifted_last5(row, market):
+        return "last5"
+    return None
 
 
 def _pick_group(record: Mapping[str, object]) -> str:
@@ -437,6 +501,70 @@ def _shifted_last10(row: Mapping[str, object], market: str) -> bool:
     if not components:
         return False
     return all(not _missing_cell(row.get(f"{stat}_last_10")) for stat in components)
+
+
+def _shifted_last5(row: Mapping[str, object], market: str) -> bool:
+    """True when ``naive_last10`` is the shifted last-5 fallback.
+
+    Last-10 is empty for at least one component, and every component that
+    lacks last-10 has ``*_last_5``. Those columns are the shifted pre-game
+    window: earlier played games only, the current game excluded. A pure
+    last-10 row is not this fallback. When the row stores ``naive_last10``,
+    that number must equal the window sum. A hand-built number that does
+    not match the columns is not the window.
+    """
+    components = NAIVE_COMPONENTS.get(market)
+    if not components:
+        return False
+    used_fallback = False
+    for stat in components:
+        if not _missing_cell(row.get(f"{stat}_last_10")):
+            continue
+        if _missing_cell(row.get(f"{stat}_last_5")):
+            return False
+        used_fallback = True
+    if not used_fallback:
+        return False
+    if "naive_last10" not in row:
+        return True
+    naive = _json_number(row.get("naive_last10"))
+    expected = naive_projection(row, market)
+    if naive is None or expected is None:
+        return False
+    return math.isclose(naive, expected, rel_tol=0.0, abs_tol=1e-9)
+
+
+def _naive_window(row: Mapping[str, object], market: str) -> str | None:
+    """Return which shifted window :func:`naive_projection` used.
+
+    ``"last10"`` when every component has ``*_last_10``. ``"last5"`` when
+    the projection is present and at least one component used ``*_last_5``
+    because last-10 was empty. Null when a component has both windows
+    empty, so the projection itself is null.
+    """
+    if market not in NAIVE_COMPONENTS:
+        return None
+    if _shifted_last10(row, market):
+        return "last10"
+    if _shifted_last5(row, market):
+        return "last5"
+    return None
+
+
+def _window_columns(row: Mapping[str, object], market: str) -> dict[str, float | None]:
+    """Copy the component windows so the baseline can be checked again.
+
+    Only the stats that make this market's naive sum are copied. A missing
+    cell stays null. It is not filled with zero.
+    """
+    components = NAIVE_COMPONENTS.get(market)
+    if not components:
+        return {}
+    copied: dict[str, float | None] = {}
+    for stat in components:
+        copied[f"{stat}_last_10"] = _json_number(row.get(f"{stat}_last_10"))
+        copied[f"{stat}_last_5"] = _json_number(row.get(f"{stat}_last_5"))
+    return copied
 
 
 def _books_from_quotes(cell: object) -> list[dict[str, object]] | None:
@@ -897,6 +1025,14 @@ def prediction_records(
     onto ``evaluation_line`` after the matrix is built. ``line_is_feature``
     is false on every record.
 
+    ``naive_last10`` is the last-10 mean. When ``naive_window`` is
+    ``"last5"``, that same field holds the last-5 fallback instead.
+    ``naive_window`` is ``"last10"``, ``"last5"``, or null when a
+    component has no window. ``last10_pregame`` stays true only when
+    every component came from ``*_last_10``. The component window cells
+    are copied onto the record so a later check can tell a shifted
+    last-5 from a hand-built number.
+
     Args:
         fold: A fold from :meth:`MultiseasonSplit.folds`.
         fitted: Models from :func:`fit_arm` on that fold's training rows.
@@ -931,27 +1067,28 @@ def prediction_records(
             line_column = f"prop_line_{market}"
             naive = naive_projection(row, market) if market in NAIVE_COMPONENTS else None
             quote_column = prop_book_quotes_column(market)
-            records.append(
-                {
-                    "league": str(row["league"]),
-                    "season": season,
-                    "season_label": season_label(season),
-                    "date": day.isoformat(),
-                    "bdl_game_id": int(row["bdl_game_id"]),
-                    "bdl_player_id": int(row["bdl_player_id"]),
-                    "market": market,
-                    "fold": fold.name,
-                    "fold_role": fold.role,
-                    "predicted": _json_number(predicted_by_market[market][index]),
-                    "actual": _json_number(row.get(f"y_{market}")),
-                    "naive_last10": _json_number(naive),
-                    "last10_pregame": _shifted_last10(row, market),
-                    "evaluation_line": _json_number(row.get(line_column)),
-                    "book_quotes": row.get(quote_column),
-                    "line_class": line_class_for(day),
-                    "line_is_feature": False,
-                }
-            )
+            record: dict[str, object] = {
+                "league": str(row["league"]),
+                "season": season,
+                "season_label": season_label(season),
+                "date": day.isoformat(),
+                "bdl_game_id": int(row["bdl_game_id"]),
+                "bdl_player_id": int(row["bdl_player_id"]),
+                "market": market,
+                "fold": fold.name,
+                "fold_role": fold.role,
+                "predicted": _json_number(predicted_by_market[market][index]),
+                "actual": _json_number(row.get(f"y_{market}")),
+                "naive_last10": _json_number(naive),
+                "naive_window": _naive_window(row, market),
+                "last10_pregame": _shifted_last10(row, market),
+                "evaluation_line": _json_number(row.get(line_column)),
+                "book_quotes": row.get(quote_column),
+                "line_class": line_class_for(day),
+                "line_is_feature": False,
+            }
+            record.update(_window_columns(row, market))
+            records.append(record)
     return records
 
 
@@ -1027,7 +1164,8 @@ def validation_stop_gate(
 
     A sum market is comparable when it has at least one paired row and both
     MAE numbers are present. The gate fails when every comparable market
-    has a model MAE strictly greater than the last-10 MAE. A tie does not
+    has a model MAE strictly greater than the naive baseline MAE (last-10,
+    or the shifted last-5 fallback). A tie does not
     fail the gate. The legal synthetic fixture is worse on points and tied
     on the other markets, so it does not stop.
 
@@ -1054,7 +1192,8 @@ def validation_stop_gate(
         "worse_than_last10": worse,
         "rule": (
             "Stop before the test when every comparable sum market "
-            "has a model MAE greater than the last-10 MAE."
+            "has a model MAE greater than the naive baseline MAE "
+            "(last-10, or the shifted last-5 fallback)."
         ),
     }
 
@@ -1106,8 +1245,9 @@ def run_multiseason(
         the last-10 mean and the injury coverage of the folded rows.
 
     Raises:
-        MultiseasonError: the span or the split is illegal, the last-10
-            mean is not marked pre-game, or validation or test has no rows.
+        MultiseasonError: the span or the split is illegal, the baseline
+            is not a shifted pre-game last-10 or last-5 window, or
+            validation or test has no rows.
         LineFreeError: the feature list is not line-free.
     """
     assert_frame_season_span(frame)
