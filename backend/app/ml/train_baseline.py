@@ -115,13 +115,28 @@ _SECRET_STEM_MARKERS = (
 _EXPORT_COMMAND_KEYS = ("dataset_export_command", "command", "export_command")
 _EXPORT_COMMAND_FLAGS = {"--dataset-export-command"}
 _CODE_VERSION_FLAGS = {"--code-version"}
-# A single-token tag kept as ``code_version``. ``not-a-sha`` is 9 characters
-# and is kept. A longer free-form token is not a version id.
+# A digit-free tag of at most 12 characters (``not-a-sha``, ``library``).
+# A token that contains a digit is a version only when it is hex of length
+# 7–40. ``hunter2``, ``pw123``, and ``ab12`` are not.
 _SHORT_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,11}")
-_HEX_SHA = re.compile(r"[0-9a-fA-F]{4,40}")
+_HEX_SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ENV_ASSIGNMENT = re.compile(
     r"(?i)(?P<prefix>(?:^|\s)(?:export\s+)?)(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"(?P<eq>\s*=\s*)(?P<value>[^\s&;#]+)"
+)
+# Substrings of the env name. ``APIKEY`` contains ``KEY``. ``SECRET`` matches
+# ``SECRET`` itself, not only a ``_SECRET`` suffix. ``pass`` contains none of
+# these, so ``pass = 3`` stays a counter.
+_SECRET_NAME_MARKERS = ("PASSWORD", "SECRET", "TOKEN", "APIKEY", "PWD", "KEY")
+# Recorded commands only. ``dsn.redact_secrets`` does not use this pattern.
+_PROVENANCE_KEYWORD = re.compile(
+    r"(?i)(\b(?:password|passwd|pwd|pass|token|api_key|api-key)=)([^&\s#]+)"
+)
+# ``user:password@host`` with no scheme. The user must start with a letter,
+# so ``12:30@venue`` does not match.
+_SCHEMELESS_USERINFO = re.compile(
+    r"(?P<user>[A-Za-z_][A-Za-z0-9_.%-]*):(?P<password>[^@\s/:]+)@"
 )
 _FALSE_EXPORT_WORDS = {"false", "0", "no"}
 _TRUE_EXPORT_WORDS = {"true", "1", "yes"}
@@ -188,11 +203,13 @@ def _starts_secret_flag(token: str) -> bool:
 
 
 def _env_name_is_fully_secret(name: str) -> bool:
-    """True when the whole ``NAME=value`` value is a password or a key."""
+    """True when the whole ``NAME=value`` value is a password or a key.
+
+    The marker is a substring. ``SECRET``, ``APIKEY``, and
+    ``AWS_ACCESS_KEY_ID`` match. ``pass`` does not, so a counter stays.
+    """
     upper = name.upper()
-    if upper in {"PGPASSWORD", "PASSWORD", "PASSWD", "PWD", "PASS"}:
-        return True
-    return upper.endswith(("_PASSWORD", "_PWD", "_TOKEN", "_SECRET", "_KEY"))
+    return any(marker in upper for marker in _SECRET_NAME_MARKERS)
 
 
 def _env_name_is_url(name: str) -> bool:
@@ -201,24 +218,66 @@ def _env_name_is_url(name: str) -> bool:
     return upper == "DATABASE_URL" or upper.endswith(("_URL", "_DSN"))
 
 
-def _mask_env_assignments(text: str) -> str:
-    """Mask ``NAME=value`` and ``name = value`` assignments in ``text``.
+def _mask_schemeless_userinfo(match: re.Match[str]) -> str:
+    """Replace a scheme-less DSN password.
 
-    ``PGPASSWORD`` and names ending in ``_PASSWORD``, ``_PWD``, ``_TOKEN``,
-    ``_SECRET``, or ``_KEY`` lose the whole value. ``DATABASE_URL`` and names
-    ending in ``_URL`` or ``_DSN`` keep the name and the host; a password in
-    the value is masked. Other assignments are left as written.
+    A digit-only password is a clock or a jersey (``12:30@``, ``player:23@``).
+    A letter-only password in front of a dotted host with no port and no
+    path is an address (``Alice:bob@example.com``, ``mailto:user@host``).
+    """
+    password = match.group("password")
+    if password.isdigit():
+        return match.group(0)
+    rest = match.string[match.end() :]
+    host_match = re.match(r"[A-Za-z0-9.-]+", rest)
+    host = host_match.group(0) if host_match else ""
+    tail = rest[len(host) :]
+    has_port_or_path = tail.startswith((":", "/"))
+    if password.isalpha() and "." in host and not has_port_or_path:
+        return match.group(0)
+    return f"{match.group('user')}:***@"
+
+
+def _redact_provenance(text: str) -> str:
+    """Mask passwords in text that is written into provenance.
+
+    ``redact_secrets`` masks a scheme URL and ``password=`` only. Shared
+    log lines keep using that. A recorded command also masks
+    ``user:password@host`` and ``pwd=``, ``pass=``, ``passwd=``, ``token=``,
+    ``api_key=``, and ``api-key=``.
+    """
+    masked = redact_secrets(text)
+    masked = _SCHEMELESS_USERINFO.sub(_mask_schemeless_userinfo, masked)
+    return _PROVENANCE_KEYWORD.sub(r"\1***", masked)
+
+
+def _mask_assigned_value(name: str, value: str) -> str:
+    """Mask one ``NAME=value`` value. An empty value stays empty."""
+    if not value:
+        return value
+    if _env_name_is_fully_secret(name):
+        return "***"
+    if _env_name_is_url(name):
+        return _redact_provenance(value)
+    return value
+
+
+def _mask_env_assignments(text: str) -> str:
+    """Mask ``NAME=value`` and ``name = value`` inside one token.
+
+    A name that contains ``PASSWORD``, ``SECRET``, ``TOKEN``, ``KEY``,
+    ``PWD``, or ``APIKEY`` loses the whole value. ``DATABASE_URL`` and
+    names ending in ``_URL`` or ``_DSN`` keep the name and the host.
+    ``NAME=`` with an empty value is unchanged, because the value pattern
+    requires one character.
     """
 
     def replace(match: re.Match[str]) -> str:
         name = match.group("name")
-        value = match.group("value")
-        if _env_name_is_fully_secret(name):
-            masked_value = "***"
-        elif _env_name_is_url(name):
-            masked_value = redact_secrets(value)
-        else:
-            return match.group(0)
+        masked_value = _mask_assigned_value(name, match.group("value"))
+        if masked_value == match.group("value") and not _env_name_is_fully_secret(name):
+            if not _env_name_is_url(name):
+                return match.group(0)
         return f"{match.group('prefix')}{name}{match.group('eq')}{masked_value}"
 
     return _ENV_ASSIGNMENT.sub(replace, text)
@@ -228,38 +287,53 @@ def _mask_plain_token(token: str) -> str:
     """Mask a token that is not a secret flag.
 
     Env assignments are masked first, then any URL or ``pwd=`` form still
-    in the token.
+    in the token. The second step is provenance-only.
     """
-    return redact_secrets(_mask_env_assignments(token))
+    return _redact_provenance(_mask_env_assignments(token))
 
 
-def _is_public_code_version(value: str) -> bool:
-    """True when ``value`` is safe to store as a code version.
+def _is_digit_free_label(value: str) -> bool:
+    """True for a version label that cannot be a numeric password.
 
-    A hex SHA (4–40 characters) is safe. A short tag of at most 12
-    characters is safe (``not-a-sha`` is 9). A descriptive label that
-    contains a space or ``/`` is safe when it has no password in it.
-    A single free-form token longer than 12 characters is not a version.
+    ``not-a-sha``, ``release notes``, and ``main/feature`` have no digit.
+    ``hunter2``, ``pw123``, ``main/pw123``, and ``release hunter2`` do.
+    A single token longer than 12 characters is not a tag.
     """
-    if _HEX_SHA.fullmatch(value) or _SHORT_TAG.fullmatch(value):
+    if any(ch.isdigit() for ch in value):
+        return False
+    if _SHORT_TAG.fullmatch(value):
         return True
-    if any(ch.isspace() for ch in value) or "/" in value:
-        return redact_secrets(value) == value
-    return False
+    return any(ch.isspace() for ch in value) or "/" in value
+
+
+def _stored_code_version(value: str) -> str:
+    """Return the ``code_version`` field for one explicit value.
+
+    Hex of length 7–40 is kept. A URL keeps its host and loses the
+    password. A digit-free tag or label is kept. Anything else, including
+    a short hex token such as ``ab12``, is ``unknown``.
+    """
+    redacted = _redact_provenance(value)
+    if redacted != value:
+        return redacted
+    if _HEX_SHA.fullmatch(value):
+        return value
+    if _is_digit_free_label(value):
+        return value
+    return "unknown"
 
 
 def _mask_code_version_token(value: str) -> str:
     """Redact one ``--code-version`` argument for the recorded command.
 
-    A public version is kept. A value that contains a password is stored
-    with the password removed. Any other free-form value becomes ``***``.
+    The field stores ``unknown`` for a rejected value. The command stores
+    ``***`` so the rejected text is not in the command either. A redacted
+    URL is stored in both, because the host is not the secret.
     """
-    redacted = redact_secrets(value)
-    if _is_public_code_version(value) and redacted == value:
-        return value
-    if redacted != value:
-        return redacted
-    return "***"
+    stored = _stored_code_version(value)
+    if stored == "unknown":
+        return "***"
+    return stored
 
 
 def _mask_secret_slot(value: str, *, preserve_structured_secrets: bool) -> str:
@@ -277,6 +351,15 @@ def _mask_secret_slot(value: str, *, preserve_structured_secrets: bool) -> str:
     return "***"
 
 
+def _is_option_token(token: str) -> bool:
+    """True when ``token`` is a flag, so it is not the secret's value.
+
+    ``--password --dataset <secret>`` must hide ``<secret>``. ``--dataset``
+    is a flag and is not that value. ``-`` and ``--`` are not flags.
+    """
+    return token.startswith("-") and token not in {"-", "--"}
+
+
 def mask_argv(
     argv: Sequence[str],
     *,
@@ -286,23 +369,47 @@ def mask_argv(
     """Mask DSN passwords and password-like values in CLI arguments.
 
     A value after a secret flag becomes ``***``, including ``--flag=value``,
-    ``-W value``, and ``-Wvalue``. The next token is not treated as that
-    value when it is itself a secret flag, so ``--dsn --password <secret>``
-    still hides ``<secret>``. Every other argument is masked as plain text.
-    ``--dataset-export-command`` is tokenised and masked as a command.
-    ``--code-version`` is redacted before it is recorded.
+    ``-W value``, and ``-Wvalue``. Flags between the secret flag and its
+    value are kept, and the next non-flag token is still hidden, so
+    ``--password --dataset <secret>`` and ``--dsn --password <secret>``
+    both hide ``<secret>``. ``NAME = value`` split into three tokens is
+    masked the same way as ``NAME=value``. ``--code-version`` is redacted
+    before it is recorded.
     """
     masked: list[str] = []
     index = 0
     tokens = list(argv)
+    pending_secret = False
     while index < len(tokens):
         token = tokens[index]
+        if (
+            not pending_secret
+            and index + 2 < len(tokens)
+            and tokens[index + 1] == "="
+            and _ENV_NAME.fullmatch(token)
+        ):
+            masked.append(token)
+            masked.append("=")
+            masked.append(_mask_assigned_value(token, tokens[index + 2]))
+            index += 3
+            continue
+        if pending_secret and not _is_option_token(token):
+            masked.append(
+                _mask_secret_slot(
+                    token,
+                    preserve_structured_secrets=preserve_structured_secrets,
+                )
+            )
+            pending_secret = False
+            index += 1
+            continue
         if not token.startswith("-"):
             masked.append(_mask_plain_token(token))
             index += 1
             continue
         if _attached_short_w(token):
             masked.append(f"{token[:2]}***")
+            pending_secret = False
             index += 1
             continue
         parts = _equals_parts(token)
@@ -339,47 +446,52 @@ def mask_argv(
                 index += 1
                 continue
             masked.append(token)
-            if index + 1 >= len(tokens) or _starts_secret_flag(tokens[index + 1]):
-                index += 1
-                continue
-            masked.append(
-                _mask_secret_slot(
-                    tokens[index + 1],
-                    preserve_structured_secrets=preserve_structured_secrets,
-                )
-            )
-            index += 2
+            pending_secret = True
+            index += 1
             continue
         masked.append(_mask_plain_token(token))
         index += 1
     return masked
 
 
+def _join_masked_command(tokens: Sequence[str]) -> str:
+    """Join masked tokens without quoting a token that has no whitespace.
+
+    ``shlex.join`` quotes ``DATABASE_URL=postgresql://...``. The recorded
+    command has to keep ``DATABASE_URL=`` at the start. A token that still
+    contains whitespace is quoted.
+    """
+    if any(any(ch.isspace() for ch in token) for token in tokens):
+        return shlex.join(tokens)
+    return " ".join(tokens)
+
+
 def mask_command_string(text: str) -> str:
     """Mask passwords in one command string, then join it again.
 
-    The string is split with ``shlex.split``. A ``ValueError`` (an unmatched
-    quote) falls back to a whitespace split. The tokens go through
-    ``mask_argv`` and are joined with ``shlex.join``. A URL keeps its host.
+    ``shlex.split`` runs first. Masking before the split would turn
+    ``--password='a secret'`` into ``--password=***`` plus a leftover word.
+    An unmatched quote raises ``ValueError``; the whole command is then
+    ``***``, because a whitespace split would keep the words after the first.
+    A URL in a successfully split command keeps its host.
     """
-    prepared = _mask_env_assignments(redact_secrets(text.strip()))
+    raw = text.strip()
+    if not raw:
+        return raw
     try:
-        tokens = shlex.split(prepared)
+        tokens = shlex.split(raw)
     except ValueError:
-        tokens = prepared.split()
+        return "***"
     if not tokens:
-        return prepared
+        return raw
     masked = mask_argv(
         tokens,
         split_commands=False,
         preserve_structured_secrets=True,
     )
-    # Flag values that were blanked have to be joined. A string that only
-    # needed URL or env redaction is returned as redacted, so ``DATABASE_URL=``
-    # stays at the start instead of gaining shell quotes.
     if masked == tokens:
-        return redact_secrets(prepared)
-    return redact_secrets(shlex.join(masked))
+        return raw
+    return _join_masked_command(masked)
 
 
 def format_invocation(module: str, argv: Sequence[str] | None, *, documented: str) -> str:
@@ -404,22 +516,18 @@ def resolve_code_version(explicit: str | None = None) -> str:
     """Return the code version written into the metrics JSON.
 
     An explicit ``--code-version`` is stripped and redacted before it is
-    stored. A hex SHA, a short tag, or a descriptive label with no password
-    is kept. A URL loses its password. A free-form token that is not a
-    version is ``unknown``, so a password is not written into this field.
+    stored. Hex of length 7–40 is kept. A digit-free tag or label is kept
+    (``not-a-sha``, ``release notes``, ``main/feature``). A value that
+    contains a digit and is not that hex form is ``unknown``, so ``hunter2``,
+    ``pw123``, ``ab12``, ``main/pw123``, and ``release hunter2`` are not
+    stored. A URL loses its password and keeps the host.
     Otherwise this runs ``git rev-parse --short HEAD`` in the repo root.
     When git is missing, the directory is not a repository, the call exceeds
     five seconds, or the answer is not a hex SHA, the result is ``unknown``.
     A missing git does not raise.
     """
     if explicit is not None and explicit.strip():
-        value = explicit.strip()
-        redacted = redact_secrets(value)
-        if _is_public_code_version(value) and redacted == value:
-            return value
-        if redacted != value:
-            return redacted
-        return "unknown"
+        return _stored_code_version(explicit.strip())
     try:
         output = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -431,7 +539,7 @@ def resolve_code_version(explicit: str | None = None) -> str:
     except (subprocess.SubprocessError, OSError):
         return "unknown"
     sha = output.strip()
-    if not sha or any(ch not in "0123456789abcdef" for ch in sha.lower()):
+    if not _HEX_SHA.fullmatch(sha):
         return "unknown"
     return sha
 
@@ -959,12 +1067,47 @@ def write_metrics(payload: Mapping[str, object], path: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def redacted_output_path(value: str) -> Path:
-    """Return ``--out`` with passwords removed.
+class _OutputPath(Path):
+    """``--out`` path. The file is written where the caller asked.
 
-    The path that is parsed, the path that is printed, and the path that is
-    written are the same path. ``user:password@host`` in that path loses the
-    password.
+    ``str(path)`` is the shared redactor, so a printed ``wrote`` line drops
+    a scheme-URL password. ``os.fspath(path)`` is the original path. A
+    password that is part of a directory name is still part of the path
+    that is opened.
+    """
+
+    _source: str
+
+    def __new__(cls, value: str) -> _OutputPath:
+        path = super().__new__(cls, value)
+        object.__setattr__(path, "_source", value)
+        return path
+
+    def __fspath__(self) -> str:
+        return Path.__str__(self)
+
+    def __str__(self) -> str:
+        source = getattr(self, "_source", None)
+        if source is None:
+            return Path.__str__(self)
+        return redact_secrets(source)
+
+
+def output_path(value: str) -> Path:
+    """Argparse type for ``--out``.
+
+    The metrics file is written to ``value``. Masking applies only to the
+    string form, which is what ``wrote <path>`` prints.
+    """
+    return _OutputPath(value)
+
+
+def redacted_output_path(value: str) -> Path:
+    """Return ``value`` with scheme-URL passwords removed.
+
+    This is not the argparse type of ``--out``. It uses the shared
+    redactor, so ``pass=3`` and ``12:30@venue`` stay. A ``postgresql://``
+    password does not.
     """
     return Path(redact_secrets(value))
 
@@ -985,7 +1128,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="JSON prop lines for grading. Omit when no lines are available.",
     )
-    parser.add_argument("--out", required=True, type=redacted_output_path, help="Metrics JSON path.")
+    parser.add_argument("--out", required=True, type=output_path, help="Metrics JSON path.")
     parser.add_argument("--seed", type=int, default=SEED, help="Model seed. Default: 158.")
     parser.add_argument(
         "--code-version",

@@ -66,6 +66,22 @@ Full backend suite, from `backend/`, against throwaway Postgres 16 at `127.0.0.1
 
 Mutation: removing the `_` to `-` rewrite in flag names made `test_leak_password_flag_spellings_mask_argv_misses` fail on `--api_key` and `--db_url`. The rewrite was restored and that test passed.
 
+## QA follow-up, second pass (PR 144)
+
+`dsn.redact_secrets` is back to masking only a scheme URL and `password=`. `pass=3`, `token=3`, `12:30@venue`, and `Alice:bob@example.com` stay as written for every shared caller. Recorded commands use a provenance helper for scheme-less `user:password@host` and for `pwd=`, `pass=`, `passwd=`, `token=`, `api_key=`, and `api-key=`.
+
+`--out` is no longer parsed with `redacted_output_path`. The file is written to the path that was passed. `str(--out)` and the `wrote` line use the shared redactor.
+
+A command string is split with `shlex.split` before any masking, then masked, then joined. An unmatched quote stores `***` for the whole command. A secret flag with no `=` hides the next non-flag token, so `--password --dataset <secret>` does not keep `<secret>`. Env names match `PASSWORD`, `SECRET`, `TOKEN`, `KEY`, `PWD`, and `APIKEY` as substrings. `pass = 3` is not one of those names.
+
+`--code-version` keeps hex of length 7–40. It also keeps a digit-free tag or label (`not-a-sha`, `release notes`, `main/feature`, `library`, `kept`), because those values are asserted by the second-pass hold tests and by the existing provenance tests. A URL keeps the host. Any other explicit value is `unknown` in the field and `***` in the command, including `hunter2`, `pw123`, `ab12`, `main/pw123`, and `release hunter2`.
+
+`backend/tests/test_pr144_provenance_qa2.py` is QA's second-pass file, committed unchanged. `test_leak2_` and `test_hold_` both pass (15 tests).
+
+Full backend suite after this pass, same Postgres 16 on `127.0.0.1:5441`: **2241 passed, 17 skipped, 4 xfailed, 0 failed** (150.80s).
+
+Mutation: restoring the whitespace split for an unmatched quote made `test_leak2_unbalanced_quote_keeps_the_tail` fail. Returning `***` for the whole command was restored and that test passed. The one-word hold test stayed green while the mutation was in place.
+
 ## Follow-ups
 
 - When `build_dataset` writes `command` or `argv` into `<file>.meta.json`, the trainer will pick it up. Until then, pass `--dataset-export-command`.
