@@ -2,9 +2,13 @@
 
 T is tip-off minus 3 hours. ``plan_dates`` groups games by ``games.date``
 and keeps one slot per distinct T URL. The run fetches those URLs through
-``fetch_urls`` with ``recheck_missing=False``. It does not scan the other
-15-minute files. It builds one player catalog for the run and passes that
-same catalog to every ``ingest_report``.
+``fetch_urls`` with ``recheck_missing=False``. When the exact file is
+already stored, that slot is done. When the CDN records a 403 for it,
+``resolve_posted_report`` walks earlier slots inside ``FALLBACK_WINDOW``
+(24 hours) and uses the newest PDF whose report time is at or before T.
+A file after T is never requested. The run builds one player catalog and
+passes that same catalog to every ``ingest_report``, including a PDF
+chosen by the fallback.
 
 A finished game date is a ``.done`` file under the PDF cache. The
 checkpoint table cannot store a new ``data_type`` without a schema change,
@@ -32,21 +36,31 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import asyncpg
 import httpx
 
 from app.backfill.writer import season_label
-from app.services.injury_report_fetcher import MIN_GAP_SECONDS, Clock, fetch_urls
+from app.services.injury_report_fetcher import MIN_GAP_SECONDS, Clock, RateLimiter, fetch_urls
 from app.services.injury_report_ingest import ingest_report
 from app.services.injury_report_match import catalog_from_database
 from app.services.injury_report_names import PlayerCatalog
 from app.services.injury_report_parser import parse_pdf
-from app.services.injury_report_slots import SlotKey, parse_season_start_year, slots_for_tips
+from app.services.injury_report_slots import (
+    FALLBACK_WINDOW,
+    PostedChoice,
+    SlotKey,
+    candidate_slots,
+    choose_posted_report,
+    decision_time,
+    parse_season_start_year,
+    report_slot,
+    slots_for_tips,
+)
 from app.services.injury_report_store import LocalInjuryReportStore
 from app.services.injury_report_types import (
     Blocked,
@@ -141,6 +155,7 @@ class SeasonCoverage:
     fetched_urls: tuple[str, ...]
     ingest_calls: int
     unchanged: int
+    pause_blocks_run: bool = True
 
 
 @dataclass(frozen=True)
@@ -176,7 +191,7 @@ def injury_season_list(
         Sorted start years, with no repeats.
 
     Raises:
-        ValueError: A token is not a season, or the season is before 2021-22.
+        ValueError: A token is not a season, or the season is before 2020-21.
     """
     tokens = list(season_flags or [])
     tokens.extend(positional)
@@ -235,7 +250,10 @@ def format_coverage(report: SeasonCoverage) -> str:
     ]
     if report.paused:
         reason = report.pause_reason or "fetcher paused"
-        lines.append(f"{label} paused: {reason}; later dates were not requested")
+        if report.pause_blocks_run:
+            lines.append(f"{label} paused: {reason}; later dates were not requested")
+        else:
+            lines.append(f"{label} paused: {reason}; that date was not finished")
     if report.missing_dates:
         listed = ",".join(day.isoformat() for day in report.missing_dates)
     else:
@@ -273,6 +291,82 @@ def _is_done(root: Path, season: int, game_date: date) -> bool:
     return len(payload) > 0
 
 
+@dataclass(frozen=True)
+class DoneSlotNote:
+    """One T slot written on a done marker. Instants, not filenames.
+
+    An old marker has no slot lines. ``_read_done`` then returns an empty
+    ``slots`` tuple and the date is still finished.
+    """
+
+    exact_at: str
+    chosen_at: str
+    report_at: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class DoneNote:
+    """A readable done marker. ``slots`` is empty when the file is pre-fallback."""
+
+    text: str
+    slots: tuple[DoneSlotNote, ...]
+
+
+def _read_done(root: Path, season: int, game_date: date) -> DoneNote | None:
+    """Read a done marker. Missing, empty, and unreadable files are None.
+
+    Lines this writer does not know are ignored. A marker from before
+    fallback info was added has the count lines only, and ``slots`` is
+    empty. That file still means the date is finished.
+    """
+    path = _done_path(root, season, game_date)
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if not text.strip():
+        return None
+    notes: list[DoneSlotNote] = []
+    for line in text.splitlines():
+        if not line.startswith("slot "):
+            continue
+        fields: dict[str, str] = {}
+        for part in line.split()[1:]:
+            key, sep, value = part.partition("=")
+            if sep:
+                fields[key] = value
+        notes.append(
+            DoneSlotNote(
+                exact_at=fields.get("exact_at", ""),
+                chosen_at=fields.get("chosen_at", ""),
+                report_at=fields.get("report_at", ""),
+                kind=fields.get("kind", ""),
+            )
+        )
+    return DoneNote(text=text, slots=tuple(notes))
+
+
+def _slot_line(slot: SlotKey, choice: PostedChoice | None) -> str:
+    """One marker line. The instant identifies the slot. The filename is not written."""
+    exact_at = slot.instant.astimezone(timezone.utc).isoformat()
+    chosen_at = ""
+    report_at = ""
+    kind = "unresolved"
+    if choice is not None:
+        kind = choice.kind
+        if choice.kind == "use" and choice.chosen is not None:
+            chosen_at = choice.chosen.instant.astimezone(timezone.utc).isoformat()
+            stamp = choice.report_at or choice.chosen.instant
+            report_at = stamp.astimezone(timezone.utc).isoformat()
+    return (
+        f"slot exact_at={exact_at} chosen_at={chosen_at} "
+        f"report_at={report_at} kind={kind}"
+    )
+
+
 def _mark_done(
     root: Path,
     season: int,
@@ -282,22 +376,30 @@ def _mark_done(
     found: int,
     missing: int,
     failed: int,
+    slots: Sequence[SlotKey] = (),
+    resolutions: dict[str, PostedChoice] | None = None,
 ) -> None:
     """Record that this date's T slots are stored or known missing.
 
     The bytes go to a sibling temp file in the same directory, then
-    ``os.replace`` publishes them. The payload is counts only.
+    ``os.replace`` publishes them. Counts stay on the first lines so an
+    older reader still sees them. Each slot then records the exact
+    instant, the chosen instant, ``report_at``, and the kind.
     """
     path = _done_path(root, season, game_date)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = (
-        f"season={season}\n"
-        f"date={game_date.isoformat()}\n"
-        f"games={games}\n"
-        f"found={found}\n"
-        f"missing={missing}\n"
-        f"failed={failed}\n"
-    ).encode("utf-8")
+    choices = resolutions or {}
+    lines = [
+        f"season={season}",
+        f"date={game_date.isoformat()}",
+        f"games={games}",
+        f"found={found}",
+        f"missing={missing}",
+        f"failed={failed}",
+    ]
+    for slot in slots:
+        lines.append(_slot_line(slot, choices.get(slot.url)))
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
     if not payload.strip():
         raise RuntimeError("done marker payload is empty")
     temporary = path.with_name(path.name + ".partial")
@@ -339,11 +441,248 @@ def _urls_for(plans: Sequence[DatePlan]) -> list[str]:
     return ordered
 
 
-def _settled(plan: DatePlan, by_url: dict[str, FetchResult]) -> bool:
-    """True when every T slot is a stored PDF or a recorded 403."""
+def _settled(
+    plan: DatePlan,
+    by_url: dict[str, FetchResult],
+    resolutions: dict[str, PostedChoice],
+) -> bool:
+    """True when every T slot is resolved.
+
+    An exact stored PDF is resolved. A recorded 403 is resolved when the
+    fallback walk finished: it found an earlier PDF (``use``) or the
+    window held only misses (``miss``). A 403 whose walk stopped early
+    is not resolved, so that date is fetched again.
+    """
     if not plan.slots:
         return False
-    return all(isinstance(by_url.get(slot.url), (Stored, Missing)) for slot in plan.slots)
+    for slot in plan.slots:
+        item = by_url.get(slot.url)
+        if isinstance(item, Stored):
+            continue
+        choice = resolutions.get(slot.url)
+        if not isinstance(item, Missing) or choice is None:
+            return False
+        if choice.kind == "miss":
+            # A short list from the step cap is not the whole window.
+            # A file still inside 24 hours may exist past that list.
+            if choice.truncated:
+                return False
+            continue
+        if choice.kind == "use" and choice.chosen is not None:
+            if isinstance(by_url.get(choice.chosen.url), Stored):
+                continue
+        return False
+    return True
+
+
+def _note_known(known: dict[str, str], url: str, item: FetchResult) -> None:
+    """Record a stored PDF or a 403. Other results are left unknown."""
+    if isinstance(item, Stored):
+        known[url] = "stored"
+    elif isinstance(item, Missing):
+        known[url] = "missing"
+
+
+def _decision_moments(games: Sequence[GameTip]) -> dict[str, datetime]:
+    """Earliest T for each exact slot URL.
+
+    Several tips can share one file. The earliest T is the tightest
+    24-hour window, and ``report_slot`` of that T is still the same file.
+    """
+    moments: dict[str, datetime] = {}
+    for game in games:
+        moment = decision_time(game.tip)
+        slot = report_slot(moment)
+        current = moments.get(slot.url)
+        if current is None or moment < current:
+            moments[slot.url] = moment
+    return moments
+
+
+def _choice_from_cache(moment: datetime, store: LocalInjuryReportStore) -> PostedChoice:
+    """Newest cached PDF at or before ``moment``, without calling the CDN.
+
+    The walk stops at the first URL the cache has never checked. A gap
+    is not treated as missing, so a half-finished walk is not a miss.
+    """
+    known: dict[str, str] = {}
+    for slot in candidate_slots(moment):
+        got = store.get(slot.url)
+        if isinstance(got, Stored):
+            known[slot.url] = "stored"
+        elif isinstance(got, Missing):
+            known[slot.url] = "missing"
+        else:
+            break
+        choice = choose_posted_report(moment, known)
+        if choice.kind != "probe":
+            return choice
+    return choose_posted_report(moment, known)
+
+
+def _load_cached_slot(
+    moment: datetime,
+    slot: SlotKey,
+    store: LocalInjuryReportStore,
+    by_url: dict[str, FetchResult],
+    resolutions: dict[str, PostedChoice],
+) -> None:
+    """Put a cached exact file, or its cached fallback, into ``by_url``."""
+    choice = _choice_from_cache(moment, store)
+    if choice.kind == "use" and choice.chosen is not None:
+        chosen = store.get(choice.chosen.url)
+        exact = store.get(slot.url)
+        if isinstance(exact, (Stored, Missing)) and slot.url not in by_url:
+            by_url[slot.url] = exact
+        if isinstance(chosen, Stored) and choice.chosen.url not in by_url:
+            by_url[choice.chosen.url] = chosen
+        resolutions[slot.url] = choice
+        return
+    if choice.kind == "miss":
+        exact = store.get(slot.url)
+        if isinstance(exact, Missing) and slot.url not in by_url:
+            by_url[slot.url] = exact
+        resolutions[slot.url] = choice
+
+
+def _counted_url(slot_url: str, resolutions: dict[str, PostedChoice]) -> str:
+    """The file a T slot actually used, or the exact URL when it did not fall back."""
+    choice = resolutions.get(slot_url)
+    if choice is not None and choice.kind == "use" and choice.chosen is not None:
+        return choice.chosen.url
+    return slot_url
+
+
+def _slot_kind(
+    slot_url: str,
+    counted: dict[str, _Counted],
+    resolutions: dict[str, PostedChoice],
+) -> str:
+    """found, missing, failed, or not_attempted for one T slot."""
+    item = counted.get(_counted_url(slot_url, resolutions))
+    if item is None:
+        return "not_attempted"
+    return item.kind
+
+
+async def resolve_posted_report(
+    moment: datetime,
+    known: dict[str, str],
+    fetch: Callable[[str], Awaitable[str | None]],
+    *,
+    window: timedelta = FALLBACK_WINDOW,
+) -> PostedChoice:
+    """Fetch unknown candidates until ``choose_posted_report`` stops.
+
+    ``fetch`` is called only for a URL that is not already in ``known``.
+    It returns ``stored``, ``missing``, or None. None stops the walk and
+    leaves ``kind`` as ``probe``, so the caller does not mark the date
+    done. ``known`` is updated in place. A stored PDF and a recorded 403
+    stay in ``known`` and are not fetched again.
+
+    Args:
+        moment: Decision time T.
+        known: URL to ``stored`` or ``missing``. Updated as probes return.
+        fetch: One URL. None means the fetcher paused.
+        window: How far before T to look. The default is 24 hours.
+
+    Returns:
+        The finished choice, or a ``probe`` choice when ``fetch`` stopped.
+    """
+    while True:
+        choice = choose_posted_report(moment, known, window=window)
+        if choice.kind != "probe" or choice.probe is None:
+            return choice
+        status = await fetch(choice.probe.url)
+        if status not in {"stored", "missing"}:
+            return choice
+        known[choice.probe.url] = status
+
+
+async def _fill_missing_slots(
+    plans: Sequence[DatePlan],
+    moments: dict[str, datetime],
+    by_url: dict[str, FetchResult],
+    resolutions: dict[str, PostedChoice],
+    *,
+    store: LocalInjuryReportStore,
+    clock: Clock,
+    client: httpx.AsyncClient,
+    limiter: RateLimiter,
+) -> tuple[int, bool, str | None, tuple[str, ...]]:
+    """Walk earlier files for exact slots that came back missing.
+
+    Exact stored files are recorded as ``use`` and are not probed.
+    One shared ``limiter`` keeps the 1 second floor after the batch that
+    fetched the exact names. A cache hit is not an HTTP call.
+
+    Returns:
+        Requests made, whether the walk paused, the pause reason, and
+        the URLs passed to ``fetch_urls``.
+    """
+    known: dict[str, str] = {}
+    for url, item in by_url.items():
+        _note_known(known, url, item)
+    requests_made = 0
+    paused = False
+    date_paused = False
+    pause_reason: str | None = None
+    probe_urls: list[str] = []
+
+    async def fetch_one(url: str) -> str | None:
+        nonlocal requests_made, paused, date_paused, pause_reason
+        probe_urls.append(url)
+        one = await fetch_urls(
+            [url],
+            store=store,
+            clock=clock,
+            client=client,
+            recheck_missing=False,
+            limiter=limiter,
+        )
+        requests_made += one.requests_made
+        if one.results:
+            got = one.results[-1]
+            by_url[got.url] = got
+            _note_known(known, got.url, got)
+        if one.paused:
+            paused = True
+            date_paused = True
+            if one.results:
+                pause_reason = _pause_reason(one.results[-1])
+            else:
+                pause_reason = "fetcher paused"
+            logger.warning("injury report backfill paused (%s)", pause_reason)
+            return None
+        return known.get(url)
+
+    for plan in plans:
+        # A 404, an HTML 403, or a 5xx streak stops this date. It is not
+        # a missing file, so it is not recorded and the date is not done.
+        # The next date still walks. Stopping the whole run here would
+        # make one bad name block every later date on this run and the next.
+        date_paused = False
+        for slot in plan.slots:
+            if date_paused:
+                break
+            item = by_url.get(slot.url)
+            if isinstance(item, Stored):
+                resolutions[slot.url] = PostedChoice(
+                    kind="use",
+                    exact=slot,
+                    chosen=slot,
+                    report_at=slot.instant,
+                    probe=None,
+                )
+                continue
+            if not isinstance(item, Missing):
+                continue
+            resolutions[slot.url] = await resolve_posted_report(
+                moments[slot.url],
+                known,
+                fetch_one,
+            )
+    return requests_made, paused, pause_reason, tuple(probe_urls)
 
 
 async def load_games(
@@ -405,6 +744,55 @@ async def _count_stored(
     )
 
 
+def _report_instant(stored: Stored) -> datetime | None:
+    """Title time of a stored PDF, or None when the file does not parse."""
+    parsed = parse_pdf(stored.path.read_bytes(), filename=stored.path.name)
+    if parsed.tag != "ok":
+        return None
+    return parsed.report_at
+
+
+def _drop_titles_after_t(
+    moments: dict[str, datetime],
+    by_url: dict[str, FetchResult],
+    resolutions: dict[str, PostedChoice],
+) -> set[str]:
+    """Skip a PDF whose title is after every decision time that chose it.
+
+    The filename can sit at or before T while the clock printed on the
+    page is later. Ingesting that page would store a report from after T.
+    The as-of read hides those rows, and this refuses them before the
+    insert. A page that is still on time for another tip is ingested.
+    The choice that was too late becomes a probe, so the date is not done.
+    """
+    accepted: set[str] = set()
+    rejected: set[str] = set()
+    instants: dict[str, datetime | None] = {}
+    for exact_url, choice in list(resolutions.items()):
+        if choice.kind != "use" or choice.chosen is None:
+            continue
+        moment = moments.get(exact_url)
+        item = by_url.get(choice.chosen.url)
+        if moment is None or not isinstance(item, Stored):
+            accepted.add(choice.chosen.url)
+            continue
+        if choice.chosen.url not in instants:
+            instants[choice.chosen.url] = _report_instant(item)
+        report_at = instants[choice.chosen.url]
+        if report_at is not None and report_at > moment.astimezone(timezone.utc):
+            rejected.add(choice.chosen.url)
+            resolutions[exact_url] = PostedChoice(
+                kind="probe",
+                exact=choice.exact,
+                chosen=None,
+                report_at=None,
+                probe=choice.chosen,
+            )
+            continue
+        accepted.add(choice.chosen.url)
+    return rejected - accepted
+
+
 def _cache_only(*, dry_run: bool, no_fetch: bool, fetch: bool) -> bool:
     """True when this call must not open the CDN.
 
@@ -432,12 +820,16 @@ async def run_injury_season(
     """Fetch, parse, and record one season of T-time reports.
 
     ``run_injury_season`` loads the games, skips dates that already have
-    a non-empty done file, and passes the remaining URLs to
-    ``fetch_urls`` in one call. ``no_fetch``, and ``dry_run`` without
-    ``fetch``, skip that call and read the cache. ``dry_run`` parses
-    through ``ingest_report`` and does not mark a date done.
-    A paused fetch marks only the dates whose slots all settled before
-    the pause.
+    a non-empty done file, and passes the remaining exact T URLs to
+    ``fetch_urls`` in one call. A stored exact file is unchanged. A
+    recorded 403 is handed to ``resolve_posted_report``, which fetches
+    earlier slots inside 24 hours until it finds a PDF or runs out of
+    slots. ``no_fetch``, and ``dry_run`` without ``fetch``, skip the
+    CDN and read the cache, including a fallback PDF already stored.
+    ``dry_run`` parses through ``ingest_report`` and does not mark a
+    date done. A paused fetch marks only the dates whose slots all
+    settled before the pause. A 403 whose fallback walk did not finish
+    is not settled.
 
     Args:
         conn: An open connection.
@@ -483,25 +875,26 @@ async def run_injury_season(
     cache_only = _cache_only(dry_run=dry_run, no_fetch=no_fetch, fetch=fetch)
     ordered = [] if cache_only else _urls_for(pending)
 
+    moments = _decision_moments(games)
+    resolutions: dict[str, PostedChoice] = {}
     by_url: dict[str, FetchResult] = {}
     requests_made = 0
     paused = False
+    pause_blocks_run = True
     pause_reason: str | None = None
+    probe_urls: tuple[str, ...] = ()
+    limiter = RateLimiter(clock)
 
     if cache_only:
         for plan in plans:
             for slot in plan.slots:
-                cached = store.get(slot.url)
-                if cached is not None and slot.url not in by_url:
-                    by_url[slot.url] = cached
+                _load_cached_slot(moments[slot.url], slot, store, by_url, resolutions)
     else:
         for plan in plans:
             if plan.game_date not in done:
                 continue
             for slot in plan.slots:
-                cached = store.get(slot.url)
-                if cached is not None and slot.url not in by_url:
-                    by_url[slot.url] = cached
+                _load_cached_slot(moments[slot.url], slot, store, by_url, resolutions)
         if ordered:
             if client is None:
                 raise RuntimeError("a client is required to fetch injury reports")
@@ -511,6 +904,7 @@ async def run_injury_season(
                 clock=clock,
                 client=client,
                 recheck_missing=False,
+                limiter=limiter,
             )
             requests_made = fetched.requests_made
             for item in fetched.results:
@@ -522,14 +916,36 @@ async def run_injury_season(
                 else:
                     pause_reason = "fetcher paused"
                 logger.warning("injury report backfill paused (%s)", pause_reason)
+            else:
+                extra, fill_paused, fill_reason, probe_urls = await _fill_missing_slots(
+                    pending,
+                    moments,
+                    by_url,
+                    resolutions,
+                    store=store,
+                    clock=clock,
+                    client=client,
+                    limiter=limiter,
+                )
+                requests_made += extra
+                if fill_paused:
+                    paused = True
+                    # The exact-name batch finished. One bad fallback name
+                    # must not stop later dates or later seasons.
+                    pause_blocks_run = False
+                    pause_reason = fill_reason
 
     counted: dict[str, _Counted] = {}
     ingest_calls = 0
+    skip_urls = _drop_titles_after_t(moments, by_url, resolutions)
     for item in by_url.values():
         if isinstance(item, Missing):
             counted[item.url] = _Counted("missing", 0, 0, 0, False)
             continue
         if isinstance(item, Stored):
+            if item.url in skip_urls:
+                counted[item.url] = _Counted("failed", 0, 0, 0, False)
+                continue
             counted[item.url] = await _count_stored(
                 conn, item, dry_run=dry_run, catalog=catalog
             )
@@ -540,17 +956,18 @@ async def run_injury_season(
     if cache_only:
         for plan in plans:
             for slot in plan.slots:
-                if slot.url not in counted:
+                if _counted_url(slot.url, resolutions) not in counted and slot.url not in counted:
                     counted[slot.url] = _Counted("failed", 0, 0, 0, False)
 
     if not dry_run:
         for plan in pending:
-            if not _settled(plan, by_url):
-                break
+            # An earlier date that did not finish must not hide a later
+            # date that did. Skip the open date and keep going.
+            if not _settled(plan, by_url, resolutions):
+                continue
             found = missing = failed = 0
             for slot in plan.slots:
-                item = counted.get(slot.url)
-                kind = "not_attempted" if item is None else item.kind
+                kind = _slot_kind(slot.url, counted, resolutions)
                 if kind == "found":
                     found += 1
                 elif kind == "missing":
@@ -565,6 +982,8 @@ async def run_injury_season(
                 found=found,
                 missing=missing,
                 failed=failed,
+                slots=plan.slots,
+                resolutions=resolutions,
             )
 
     return _coverage(
@@ -575,8 +994,10 @@ async def run_injury_season(
         requests_made=requests_made,
         paused=paused,
         pause_reason=pause_reason,
-        fetched_urls=tuple(ordered),
+        fetched_urls=tuple(ordered) + probe_urls,
         ingest_calls=ingest_calls,
+        resolutions=resolutions,
+        pause_blocks_run=pause_blocks_run,
     )
 
 
@@ -603,6 +1024,8 @@ def _coverage(
     pause_reason: str | None,
     fetched_urls: tuple[str, ...],
     ingest_calls: int,
+    resolutions: dict[str, PostedChoice] | None = None,
+    pause_blocks_run: bool = True,
 ) -> SeasonCoverage:
     """Add each URL once into the season totals, and once into its date.
 
@@ -610,6 +1033,8 @@ def _coverage(
     date line. ``rows_parsed`` follows that same rule.
     """
     seen: set[str] = set()
+    seen_files: set[str] = set()
+    choices = resolutions or {}
     rows_parsed = not_yet = rows_written = unchanged = 0
     season_totals = [0, 0, 0, 0]
     missing_dates: list[date] = []
@@ -620,8 +1045,10 @@ def _coverage(
         day_totals = [0, 0, 0, 0]
         day_rows = day_nys = 0
         day_missing = 0
+        day_files: set[str] = set()
         for slot in plan.slots:
-            item = counted.get(slot.url)
+            file_url = _counted_url(slot.url, choices)
+            item = counted.get(file_url)
             kind = "not_attempted" if item is None else item.kind
             _add_kind(kind, day_totals)
             if kind == "missing":
@@ -630,13 +1057,15 @@ def _coverage(
                 seen.add(slot.url)
                 unique.append(slot.url)
                 _add_kind(kind, season_totals)
-                if item is not None:
-                    rows_parsed += item.rows
-                    not_yet += item.not_yet_submitted
-                    rows_written += item.rows_written
-                    if item.unchanged:
-                        unchanged += 1
-            if item is not None:
+            if item is not None and file_url not in seen_files:
+                seen_files.add(file_url)
+                rows_parsed += item.rows
+                not_yet += item.not_yet_submitted
+                rows_written += item.rows_written
+                if item.unchanged:
+                    unchanged += 1
+            if item is not None and file_url not in day_files:
+                day_files.add(file_url)
                 day_rows += item.rows
                 day_nys += item.not_yet_submitted
         if day_missing:
@@ -675,6 +1104,7 @@ def _coverage(
         fetched_urls=fetched_urls,
         ingest_calls=ingest_calls,
         unchanged=unchanged,
+        pause_blocks_run=pause_blocks_run,
     )
 
 
@@ -747,6 +1177,6 @@ async def run_injury_backfill(
         )
         reports.append(report)
         previous_requests = report.requests_made
-        if report.paused:
+        if report.paused and report.pause_blocks_run:
             break
     return reports

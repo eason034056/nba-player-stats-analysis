@@ -273,8 +273,9 @@ def test_default_seasons_are_2024_and_2025() -> None:
     assert injury_season_list(None, [], []) == [2024, 2025]
     assert injury_season_list(["2024-25", "2025-26"], [], []) == [2024, 2025]
     assert injury_season_list([], [], [2024]) == [2024]
+    assert injury_season_list(["2020-21"], [], []) == [2020]
     with pytest.raises(ValueError):
-        injury_season_list(["2020-21"], [], [])
+        injury_season_list(["2019-20"], [], [])
 
 
 def test_plan_keeps_one_slot_per_shared_tip() -> None:

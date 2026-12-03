@@ -28,7 +28,7 @@ LIMIT 1
 """
 
 # Tips for one season start year. Null tips and postponed games are dropped.
-# 2021 is 2021-22. The caller refuses a year before 2021.
+# 2020 is 2020-21. The caller refuses a year before 2020.
 TIPS_SQL = """
 SELECT datetime_utc
 FROM games
