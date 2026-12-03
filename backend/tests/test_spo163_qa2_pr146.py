@@ -81,13 +81,14 @@ def _line(reason: str | None, category: str | None = None, player_id: int | None
     )
 
 
-def test_may_replace_allows_a_new_id_and_refuses_only_a_clear() -> None:
-    """The guard is ``stored id is null or new id is not null``.
+def test_may_replace_allows_a_different_id_only_when_reopenable() -> None:
+    """A null stored id is filled. The same id may change method.
 
-    ``stored_method`` does not change the answer. ``held`` is refused
-    earlier, by the rematch loop, not by this function.
+    A different non-null id is written only when the stored method is
+    in ``_REOPENABLE``. Clearing a stored id is refused. ``held`` is
+    skipped earlier, by the rematch loop.
     """
-    from app.services.injury_report_match import _may_replace
+    from app.services.injury_report_match import _REOPENABLE, _may_replace
 
     methods = (
         None,
@@ -104,8 +105,11 @@ def test_may_replace_allows_a_new_id_and_refuses_only_a_clear() -> None:
         assert _may_replace(None, method, 5) is True
         assert _may_replace(None, method, None) is True
         assert _may_replace(5, method, 5) is True
-        assert _may_replace(5, method, 9) is True
         assert _may_replace(5, method, None) is False
+        assert _may_replace(5, method, 9) is (method in _REOPENABLE)
+    assert _may_replace(5, "exact_team_season", 9) is False
+    assert _may_replace(5, "fuzzy_team", 9) is False
+    assert _may_replace(5, "exact_other_season", 9) is False
 
 
 @pytest.mark.asyncio
@@ -115,8 +119,10 @@ async def test_rematch_keeps_improvements_and_refuses_a_clear(
 ) -> None:
     """Each legitimate write lands. A null answer does not clear a stored id.
 
-    ``kept`` is the number of refused clears. The printed line and the log
-    have counts only.
+    A different player id is kept when the stored method is resolved.
+    ``exact_other_season`` is not reopenable. ``kept`` counts refused
+    clears and refused replacements. The printed line and the log have
+    counts only.
     """
     from app.services.injury_report_match import (
         format_rematch_counts,
@@ -188,11 +194,11 @@ async def test_rematch_keeps_improvements_and_refuses_a_clear(
     )
     other = _catalog(_player(77011, "Quinn", "Zzebrafi", (2, 2023)))
     swapped = await rematch_injury_rows(db, league="nba", catalog=other, dry_run=False)
-    assert swapped.updated == 1
-    assert swapped.kept == ()
+    assert swapped.updated == 0
+    assert swapped.kept[0].rows == 1
     row = (await _injury_rows(db))[0]
-    assert row["bdl_player_id"] == 77011
-    assert row["match_method"] == "exact_team_season"
+    assert row["bdl_player_id"] == 88001
+    assert row["match_method"] == "exact_other_season"
 
     await db.execute(
         """
@@ -202,11 +208,11 @@ async def test_rematch_keeps_improvements_and_refuses_a_clear(
     )
     fuzzy = _catalog(_player(77021, "Quin", "Zzebrafi", (2, 2023)))
     weaker = await rematch_injury_rows(db, league="nba", catalog=fuzzy, dry_run=False)
-    assert weaker.updated == 1
-    assert weaker.kept == ()
+    assert weaker.updated == 0
+    assert weaker.kept[0].rows == 1
     row = (await _injury_rows(db))[0]
-    assert row["bdl_player_id"] == 77021
-    assert row["match_method"] == "fuzzy_team"
+    assert row["bdl_player_id"] == 88001
+    assert row["match_method"] == "exact_team_season"
     assert "Quin" not in " ".join(caplog.messages)
 
 
@@ -400,10 +406,10 @@ async def test_ingest_catalog_error_logs_the_type_and_other_errors_abort(
 
 
 def test_g_league_spellings_and_the_feature_count() -> None:
-    """Space, hyphen, and lower case match. Nearby words do not, except one substring.
+    """Space, hyphen, and lower case match as whole words. Nearby words do not.
 
-    ``BIG League`` contains ``g league``. ``BIG-League`` contains ``g-league``.
-    ``League`` and ``GLeague`` do not. A matched id is still not a miss.
+    ``BIG League`` and ``BIG-League`` are not G League.
+    ``League`` and ``GLeague`` are not. A matched id is still not a miss.
     """
     assert is_g_league("G League", None) is True
     assert is_g_league(None, "G League") is True
@@ -414,8 +420,8 @@ def test_g_league_spellings_and_the_feature_count() -> None:
     assert is_g_league("GLeague", None) is False
     assert is_g_league("Rest", "Injury") is False
     assert is_g_league(None, None) is False
-    assert is_g_league("BIG League", None) is True
-    assert is_g_league("BIG-League", None) is True
+    assert is_g_league("BIG League", None) is False
+    assert is_g_league("BIG-League", None) is False
 
     assert _unmatched_listed((_line("Rest"),)) == 1
     assert _unmatched_listed((_line("G League"),)) == 0
@@ -424,7 +430,8 @@ def test_g_league_spellings_and_the_feature_count() -> None:
     assert _unmatched_listed((_line(None, "G League"),)) == 0
     assert _unmatched_listed((_line("League"),)) == 1
     assert _unmatched_listed((_line("GLeague"),)) == 1
-    assert _unmatched_listed((_line("BIG League"),)) == 0
+    assert _unmatched_listed((_line("BIG League"),)) == 1
+    assert _unmatched_listed((_line("BIG-League"),)) == 1
     assert _unmatched_listed((_line("Rest", player_id=88001),)) == 0
     assert _is_g_league(_line("G-League")) is True
     assert _is_g_league(_line("G League")) is True
