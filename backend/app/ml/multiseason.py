@@ -379,17 +379,48 @@ def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str
     return blocks
 
 
+def _recomputed_last10(row: Mapping[str, object], market: str) -> float | None:
+    """Return the sum of ``*_last_10`` when every component column has a number.
+
+    None means this row has nothing to recompute. A missing key, or a key
+    whose cell is null, is that case. Callers then keep the flag-only
+    path. A null cell is not filled with zero.
+    """
+    components = NAIVE_COMPONENTS.get(market)
+    if not components:
+        return None
+    if any(f"{stat}_last_10" not in row for stat in components):
+        return None
+    total = 0.0
+    for stat in components:
+        value = _json_number(row.get(f"{stat}_last_10"))
+        if value is None:
+            return None
+        total += value
+    return total
+
+
 def _accepted_baseline_window(row: Mapping[str, object], market: str) -> str | None:
     """Return ``last10`` or ``last5`` when the baseline is a shifted window.
 
     ``last10_pregame`` true, with no conflicting ``naive_window``, is the
-    last-10 attestation from :func:`prediction_records`. A last-5 fallback
-    is accepted only when :func:`_shifted_last5` confirms the columns.
-    Anything else is rejected, including a last-5 label whose number is
-    not the shifted window.
+    last-10 attestation from :func:`prediction_records`. When every
+    ``*_last_10`` column on the row has a number, the stored
+    ``naive_last10`` must match that sum within ``1e-9``. A mismatch is
+    rejected. A row with no last-10 columns still uses the flag alone.
+    A last-5 fallback is accepted only when :func:`_shifted_last5`
+    confirms the columns. Anything else is rejected, including a last-5
+    label whose number is not the shifted window.
     """
     label = row.get("naive_window")
     if row.get("last10_pregame") is True and label in (None, "last10"):
+        recomputed = _recomputed_last10(row, market)
+        if recomputed is not None:
+            stored = _json_number(row.get("naive_last10"))
+            if stored is None or not math.isclose(
+                stored, recomputed, rel_tol=0.0, abs_tol=1e-9
+            ):
+                return None
         return "last10"
     if label in (None, "last5") and _shifted_last5(row, market):
         return "last5"
@@ -1133,7 +1164,8 @@ def validation_stop_gate(
 
     A sum market is comparable when it has at least one paired row and both
     MAE numbers are present. The gate fails when every comparable market
-    has a model MAE strictly greater than the last-10 MAE. A tie does not
+    has a model MAE strictly greater than the naive baseline MAE (last-10,
+    or the shifted last-5 fallback). A tie does not
     fail the gate. The legal synthetic fixture is worse on points and tied
     on the other markets, so it does not stop.
 
@@ -1160,7 +1192,8 @@ def validation_stop_gate(
         "worse_than_last10": worse,
         "rule": (
             "Stop before the test when every comparable sum market "
-            "has a model MAE greater than the last-10 MAE."
+            "has a model MAE greater than the naive baseline MAE "
+            "(last-10, or the shifted last-5 fallback)."
         ),
     }
 
