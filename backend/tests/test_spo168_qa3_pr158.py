@@ -462,12 +462,16 @@ def test_hand_built_spo168_numbers_match_the_committed_results() -> None:
 
 
 def _strip_stamps(value: object) -> object:
-    """Drop clock and command fields. ``margin_chosen`` is kept."""
+    """Drop clock, command, and interpreter version. ``margin_chosen`` is kept.
+
+    ``python_version`` is the interpreter that wrote the file. The committed
+    file says 3.12 and the test job runs 3.11, so that field is a stamp.
+    """
     if isinstance(value, dict):
         return {
             key: _strip_stamps(item)
             for key, item in value.items()
-            if key not in {"recorded_at", "command"}
+            if key not in {"recorded_at", "command", "python_version"}
         }
     if isinstance(value, list):
         return [_strip_stamps(item) for item in value]

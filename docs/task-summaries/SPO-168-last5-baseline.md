@@ -17,7 +17,7 @@ The hand-built season numbers did not change. Validation points error is 4 again
 | Scorer | `backend/app/ml/multiseason.py` | Accept a shifted last-5 fallback. When last-10 columns are on the row, the stored number has to match their sum. Store `naive_window` and the window cells. Count last-5 rows in the provenance block. The stop text names the naive baseline. |
 | Plan | `docs/decisions/SPO-168/protocol.md` | The fallback count is stored on each fold and market. A mixed combo is labeled `last5` and sums each component's own window. |
 | Tests | `backend/tests/test_spo168_multiseason_line_free.py` | A shifted last-5 row is scored, its window is `last5`, and the fallback count is 1. A leaky last-5 number still raises. A row with both windows empty is left out of both means. Last-10 is checked before last-5. |
-| Probes | `backend/tests/test_spo168_qa3_pr158.py` | Review probes. The probe that scored a last-5 number under a last-10 flag now expects a raise. |
+| Probes | `backend/tests/test_spo168_qa3_pr158.py` | Review probes. The probe that scored a last-5 number under a last-10 flag now expects a raise. The stamp helper also drops `python_version`, because the committed file says 3.12 and the test job runs 3.11. |
 | Notes | `docs/task-summaries/SPO-168-last5-baseline.md` | This note. |
 
 ## Why
