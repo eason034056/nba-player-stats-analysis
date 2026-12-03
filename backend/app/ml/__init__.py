@@ -10,4 +10,9 @@ The API process must not import this package: a full history does not fit
 in the API container, and nothing here writes ``predictions``. A live
 absence read uses ``team_absences`` with one team's rows, not this package's
 season export.
+
+``python -m app.ml.retrain_multiseason`` fits one histogram gradient
+boosting model per market on box-score and injury columns. Train is
+2020-21 through 2023-24. It writes predictions for 2024-25 and for
+2025-26. It does not read 2026-27, and it does not open a database.
 """
