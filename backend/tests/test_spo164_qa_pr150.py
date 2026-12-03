@@ -40,7 +40,8 @@ from app.ml.sources import PRIOR_DATE, row_is_visible
 from tests.spo164_rows import build_rows
 
 _REPO = Path(__file__).resolve().parents[2]
-_BASE = "19b7725"
+# Full id. A short id is not a ref the remote will fetch.
+_BASE = "19b7725d774ab21b77b02c3ab9875ed079b9e3a4"
 
 # Names the deny predicate already rejects. A regression that drops one of
 # these from the exact list, the prefixes, or the word list fails here.
@@ -101,6 +102,28 @@ _ALIAS_DENY = (
 
 
 def _git_show(spec: str) -> str:
+    """Read one committed file. A shallow checkout fetches that commit first."""
+    revision = spec.split(":", 1)[0]
+    present = subprocess.run(
+        ["git", "cat-file", "-e", revision],
+        cwd=_REPO,
+        capture_output=True,
+        text=True,
+    )
+    if present.returncode != 0:
+        fetched = subprocess.run(
+            ["git", "fetch", "--depth", "1", "origin", revision],
+            cwd=_REPO,
+            capture_output=True,
+            text=True,
+        )
+        if fetched.returncode != 0:
+            raise subprocess.CalledProcessError(
+                fetched.returncode,
+                fetched.args,
+                output=fetched.stdout,
+                stderr=fetched.stderr,
+            )
     return subprocess.check_output(["git", "show", spec], cwd=_REPO, text=True)
 
 
