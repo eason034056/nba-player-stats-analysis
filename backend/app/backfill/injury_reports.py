@@ -6,8 +6,9 @@ and keeps one slot per distinct T URL. The run fetches those URLs through
 already stored, that slot is done. When the CDN records a 403 for it,
 ``resolve_posted_report`` walks earlier slots inside ``FALLBACK_WINDOW``
 (24 hours) and uses the newest PDF whose report time is at or before T.
-A file after T is never requested. The run does not pass a player catalog
-to ``ingest_report``.
+A file after T is never requested. The run builds one player catalog and
+passes that same catalog to every ``ingest_report``, including a PDF
+chosen by the fallback.
 
 A finished game date is a ``.done`` file under the PDF cache. The
 checkpoint table cannot store a new ``data_type`` without a schema change,
@@ -46,6 +47,8 @@ import httpx
 from app.backfill.writer import season_label
 from app.services.injury_report_fetcher import MIN_GAP_SECONDS, Clock, RateLimiter, fetch_urls
 from app.services.injury_report_ingest import ingest_report
+from app.services.injury_report_match import catalog_from_database
+from app.services.injury_report_names import PlayerCatalog
 from app.services.injury_report_parser import parse_pdf
 from app.services.injury_report_slots import (
     FALLBACK_WINDOW,
@@ -69,8 +72,8 @@ from app.services.injury_report_types import (
 
 logger = logging.getLogger(__name__)
 
-# Printed as words. Player matching is not called from this module.
-MATCH_RATE = "not wired"
+# Printed as a word. The run passes one catalog into ingest_report.
+MATCH_RATE = "wired"
 
 # Seasons when the command names none. 2024 is 2024-25.
 DEFAULT_SEASONS: tuple[int, ...] = (2024, 2025)
@@ -131,7 +134,7 @@ class DateCoverage:
 
 @dataclass(frozen=True)
 class SeasonCoverage:
-    """Counts for one season. ``match_rate`` is always ``not wired``."""
+    """Counts for one season. ``match_rate`` is the word ``wired``."""
 
     season: int
     games: int
@@ -225,7 +228,7 @@ def format_coverage(report: SeasonCoverage) -> str:
     """The lines the command prints. Counts and dates only.
 
     ``format_coverage`` does not read a PDF and does not include a player
-    name. ``match_rate`` is the words ``not wired``.
+    name. ``match_rate`` is the word ``wired``.
 
     Args:
         report: The season that just finished or paused.
@@ -614,14 +617,22 @@ async def load_games(
 
 
 async def _count_stored(
-    conn: asyncpg.Connection, stored: Stored, *, dry_run: bool
+    conn: asyncpg.Connection,
+    stored: Stored,
+    *,
+    dry_run: bool,
+    catalog: PlayerCatalog,
 ) -> _Counted:
     """Ingest one cached PDF and count the rows the parser saw.
 
-    ``_count_stored`` calls ``ingest_report`` without a catalog. A second
-    call on the same bytes reports ``rows_written`` 0 and ``unchanged``.
+    ``_count_stored`` passes the run's catalog into ``ingest_report``.
+    A second call on the same bytes reports ``rows_written`` 0 and
+    ``unchanged``. ``dry_run`` still passes the catalog, and ingest
+    does not write the match on that tag.
     """
-    outcome = await ingest_report(conn, stored, dry_run=dry_run)
+    outcome = await ingest_report(
+        conn, stored, dry_run=dry_run, catalog=catalog
+    )
     if outcome.tag == "failed":
         return _Counted("failed", 0, 0, outcome.rows_written, False)
     parsed = parse_pdf(stored.path.read_bytes(), filename=stored.path.name)
@@ -657,6 +668,8 @@ async def run_injury_season(
     restart: bool,
     fetch: bool = False,
     league: str = "nba",
+    catalog: PlayerCatalog | None = None,
+    catalog_loaded: bool = False,
 ) -> SeasonCoverage:
     """Fetch, parse, and record one season of T-time reports.
 
@@ -683,10 +696,26 @@ async def run_injury_season(
         restart: Delete this season's markers before the walk. PDFs stay.
         fetch: With ``dry_run``, download missing T files. Ignored otherwise.
         league: ``nba``.
+        catalog: Players for every report in this season. ``None`` loads
+            one catalog here unless ``catalog_loaded`` is true. A backfill
+            run passes the catalog it already loaded so the seasons do not
+            each query ``players``.
+        catalog_loaded: True when the caller already tried to load,
+            including a failed load. A failed load passes ``catalog=None``
+            and this flag, and the season ingests without matching.
 
     Returns:
         The season coverage. ``paused`` means the caller should stop.
     """
+    if catalog is None and not catalog_loaded:
+        try:
+            catalog = await catalog_from_database(conn, league)
+        except asyncpg.PostgresError as exc:
+            logger.warning(
+                "injury report catalog unavailable (%s)",
+                type(exc).__name__,
+            )
+            catalog = None
     if restart:
         _reset_season(store.root, season)
     games = await load_games(conn, season, league=league)
@@ -763,7 +792,9 @@ async def run_injury_season(
             counted[item.url] = _Counted("missing", 0, 0, 0, False)
             continue
         if isinstance(item, Stored):
-            counted[item.url] = await _count_stored(conn, item, dry_run=dry_run)
+            counted[item.url] = await _count_stored(
+                conn, item, dry_run=dry_run, catalog=catalog
+            )
             ingest_calls += 1
             continue
         counted[item.url] = _Counted("failed", 0, 0, 0, False)
@@ -956,6 +987,16 @@ async def run_injury_backfill(
     reports: list[SeasonCoverage] = []
     previous_requests = 0
     cache_only = _cache_only(dry_run=dry_run, no_fetch=no_fetch, fetch=fetch)
+    catalog_loaded = False
+    try:
+        catalog = await catalog_from_database(conn, league)
+    except asyncpg.PostgresError as exc:
+        logger.warning(
+            "injury report catalog unavailable (%s)",
+            type(exc).__name__,
+        )
+        catalog = None
+        catalog_loaded = True
     for season in seasons:
         if previous_requests > 0 and not cache_only:
             await clock.sleep(MIN_GAP_SECONDS)
@@ -970,6 +1011,8 @@ async def run_injury_backfill(
             restart=season in restart,
             fetch=fetch,
             league=league,
+            catalog=catalog,
+            catalog_loaded=catalog_loaded,
         )
         reports.append(report)
         previous_requests = report.requests_made

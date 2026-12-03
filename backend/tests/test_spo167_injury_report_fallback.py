@@ -38,6 +38,7 @@ from app.services.injury_report_slots import (
 from app.services.injury_report_store import LocalInjuryReportStore
 from app.services.injury_report_types import Missing, Stored
 from app.settings import Settings
+from tests.test_spo157_qa_review import _b_line, _layout_b
 
 ET = ZoneInfo("America/New_York")
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "nba_injury_cdn"
@@ -613,3 +614,96 @@ async def test_fallback_rerun_is_idempotent(
     assert third.rows_written == 0
     assert transport.urls == urls_after_first
     assert await scratch_conn.fetchval("SELECT count(*) FROM nba_injury_report_rows") == rows_after
+
+
+@pytest.mark.asyncio
+async def test_fallback_pdf_rows_are_name_matched(
+    scratch_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """A PDF chosen by the fallback is matched the same way as an exact file.
+
+    The player, the team, and the PDF are synthetic. The exact slot is a
+    recorded 403. The row stores the catalog id and a match method.
+    """
+    moment = datetime(2024, 11, 14, 16, 0, tzinfo=ET)
+    tip = _tip(moment + timedelta(hours=3))
+    await upgrade(scratch_conn)
+    await scratch_conn.execute(
+        """
+        INSERT INTO seasons (league, season_start_year, label)
+        VALUES ('nba', 2024, '2024-25');
+        INSERT INTO teams (league, bdl_team_id, abbreviation, full_name) VALUES
+            ('nba', 2, 'BOS', 'Boston Celtics'),
+            ('nba', 20, 'NYK', 'New York Knicks');
+        INSERT INTO players (
+            league, bdl_player_id, first_name, last_name, display_name
+        ) VALUES (
+            'nba', 88011, 'Quinn', 'Zzample', 'Quinn Zzample'
+        );
+        """
+    )
+    await scratch_conn.execute(
+        """
+        INSERT INTO games (
+            league, bdl_game_id, season, date, datetime_utc, status_state,
+            season_type, home_team_id, visitor_team_id
+        ) VALUES (
+            'nba', 801, 2024, '2024-11-14', $1, 'scheduled',
+            'regular_season', 20, 2
+        )
+        """,
+        tip,
+    )
+    await scratch_conn.execute(
+        """
+        INSERT INTO player_game_stats (
+            league, bdl_stat_id, bdl_game_id, bdl_player_id, bdl_team_id,
+            season, date, dnp
+        ) VALUES (
+            'nba', 9101, 801, 88011, 2, 2024, '2024-11-14', true
+        )
+        """
+    )
+    exact = report_slot(decision_time(tip))
+    chosen = report_slot(exact.instant - timedelta(hours=1))
+    body = _layout_b(
+        f"Injury Report: {_title(chosen.instant)}",
+        [
+            _b_line(
+                game_date="11/14/2024",
+                player="Zzample, Quinn",
+                status="Out",
+                reason="Rest",
+            )
+        ],
+    )
+    clock = FakeClock()
+    client, transport = _client(_by_name({chosen.filename: body}), clock)
+    store = _store(tmp_path)
+    report = await run_injury_season(
+        scratch_conn,
+        season=2024,
+        store=store,
+        clock=clock,
+        client=client,
+        dry_run=False,
+        no_fetch=False,
+        restart=False,
+    )
+    assert report.found == 1
+    assert report.missing == 0
+    assert exact.url in transport.urls
+    assert chosen.url in transport.urls
+    assert isinstance(store.get(exact.url), Missing)
+    assert isinstance(store.get(chosen.url), Stored)
+    row = await scratch_conn.fetchrow(
+        """
+        SELECT bdl_player_id, match_method
+        FROM nba_injury_report_rows
+        WHERE player_raw = $1
+        """,
+        "Zzample, Quinn",
+    )
+    assert row is not None
+    assert row["bdl_player_id"] == 88011
+    assert row["match_method"] == "exact_team_season"
