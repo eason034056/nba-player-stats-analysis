@@ -23,6 +23,7 @@ No market in `data/model_eligibility.json` was opened. `model_gate` is still a s
 | `backend/tests/test_spo165_qa_gaps.py` | QA gap file. The five xfail marks are removed. |
 | `backend/tests/test_spo169_gate_should_fixes.py` | File-flip cache tests, blend gate, keep-blend cases, WNBA league, image path, cache cap, recorded Under, extra evidence key, no null projection slot. |
 | `backend/tests/test_spo169_qa_pr157.py` | Review probes. The first commit is the file as given. The follow-up retargets the three assertions that required a null blend when no projection was stored. |
+| `backend/tests/test_spo169_qa2_pr157.py` | Second review probes. A stored `projected_value` of 0.0, and a projection signal whose value is 0, still clear the blend. |
 | `backend/tests/test_spo165_model_gate.py` | The second outcome is the recorded FanDuel Under. An open market includes the projection signal. |
 | `backend/tests/test_spo135_qa.py` | The projection-math test opens `player_points` in a temp record so the number is allowed. |
 | `docs/task-summaries/SPO-169-gate-should-fixes.md` | This note. |
@@ -72,6 +73,8 @@ Restored the old subset checks (`_ENTRY_KEYS <= set(entry)` and `_EVIDENCE_KEYS 
 
 Review round: forced the old rule (null the blend whenever the cached gate was `eligible` and the live gate is not). `test_closing_the_file_keeps_a_daily_blend_that_never_used_a_projection` failed (`None == 0.72`), `test_closing_the_file_keeps_an_event_blend_that_never_used_a_projection` failed the same way, and `test_cached_event_read_reason_follows_the_file` failed (`None == 0.8`). Restored the `used_model` check. Those three then passed.
 
+Second review: the new probes passed with no code change. `projected_value is not None` already treats 0.0 as used. Replacing that with a truthiness check made `test_projected_value_zero_still_counts_as_a_used_projection` and `test_missing_signals_keep_the_blend_unless_a_projected_value_is_stored` fail (`0.66 is None`). Restored `is not None`. The docstring now says the blend and tier are cleared only when a projection was used, and otherwise only `model_gate` is refreshed.
+
 The pre-fix `--runxfail` run is the red result for the cache, the hash, and the failed-read cases.
 
 ## pstack steps
@@ -100,7 +103,7 @@ Backlog: none.
 
 ## Progress notes (for the docs PR)
 
-SPO-169 makes a closed market take effect on the next cache read. Daily picks (15 min) and event reads (60 s) re-apply `data/model_eligibility.json`. A blend is cleared only when the cached item used the model number. The load cache uses a content hash and does not remember a failed read. Extra keys fail closed. `build_nba_signals` reads the record. League is passed through. The image path resolves to `/app/data`. The points test uses a recorded Under. No market was opened. Frontend Zod stripping of `model_gate` stays on SPO-170. The event-reads Redis key is still league-blind and must be fixed before WNBA.
+SPO-169 makes a closed market take effect on the next cache read. Daily picks (15 min) and event reads (60 s) re-apply `data/model_eligibility.json`. A blend is cleared only when the cached item used the model number, including a stored 0.0. The load cache uses a content hash and does not remember a failed read. Extra keys fail closed. `build_nba_signals` reads the record. League is passed through. The image path resolves to `/app/data`. The points test uses a recorded Under. No market was opened. Frontend Zod stripping of `model_gate` stays on SPO-170. The event-reads Redis key is still league-blind and must be fixed before WNBA.
 
 ## Follow-ups
 

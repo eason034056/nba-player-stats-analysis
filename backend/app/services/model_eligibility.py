@@ -279,10 +279,10 @@ def cached_blend_used_projection(
 ) -> bool:
     """True when the stored blend included the model number.
 
-    A stored ``projected_value``, or a signal whose key is
-    ``projection``, means the blend was computed with the model allowed
-    in. Neither means the model term was zero, so closing the market
-    must not throw that blend away.
+    The blend and tier are cleared only when the cached item used a
+    projection: a stored ``projected_value`` (0.0 counts) or a signal
+    whose key is ``projection``. Otherwise only ``model_gate`` is
+    refreshed.
 
     Args:
         signals: Signal list stored on the cached pick or read. None
