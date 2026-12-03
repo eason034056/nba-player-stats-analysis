@@ -23,6 +23,7 @@ import argparse
 import json
 import logging
 import math
+import re
 import shlex
 import subprocess
 import sys
@@ -73,67 +74,312 @@ DOCUMENTED_COMMAND = (
 # whose working directory is ``backend/`` still finds the repository.
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
-# The next argument after one of these flags is a DSN or a password.
-# It is replaced with ``***``. A DSN in any other argument is masked by
-# ``redact_secrets`` (password becomes ``***``, host stays).
-_SECRET_FLAGS = {
+# Secret-flag names after ``_`` is rewritten to ``-`` and the name is
+# lowercased. Underscore spellings are not listed here: ``--db_password``
+# matches only because of that rewrite. ``-W`` is the short form of a
+# password prompt (libpq).
+_SECRET_FLAG_EXACT = {
     "--password",
-    "--passwd",
+    "--db-password",
+    "--pgpassword",
+    "--db-pwd",
     "--pwd",
+    "--pass",
+    "--api-key",
+    "--token",
     "--secret",
     "--dsn",
-    "--database-url",
     "--db-url",
-    "--database_url",
-    "--api-key",
+    "--database-url",
+    "--passwd",
     "--apikey",
+    "--database-password",
+    "-w",
 }
+# Matched against the flag stem after the same normalisation. ``password``
+# is a substring so ``--pgpassword`` and ``--db-password`` both match.
+_SECRET_STEM_MARKERS = (
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "api-key",
+    "dsn",
+    "db-url",
+    "database-url",
+)
 # Sidecar keys that hold the build_dataset invocation. ``build_dataset``
 # does not write them today. The reader still looks, so a later export
 # that adds one is picked up without a trainer change.
 _EXPORT_COMMAND_KEYS = ("dataset_export_command", "command", "export_command")
+_EXPORT_COMMAND_FLAGS = {"--dataset-export-command"}
+_CODE_VERSION_FLAGS = {"--code-version"}
+# A single-token tag kept as ``code_version``. ``not-a-sha`` is 9 characters
+# and is kept. A longer free-form token is not a version id.
+_SHORT_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,11}")
+_HEX_SHA = re.compile(r"[0-9a-fA-F]{4,40}")
+_ENV_ASSIGNMENT = re.compile(
+    r"(?i)(?P<prefix>(?:^|\s)(?:export\s+)?)(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?P<eq>\s*=\s*)(?P<value>[^\s&;#]+)"
+)
+_FALSE_EXPORT_WORDS = {"false", "0", "no"}
+_TRUE_EXPORT_WORDS = {"true", "1", "yes"}
+
+
+def _normalise_flag(name: str) -> str:
+    """Lowercase a flag and treat ``_`` as ``-``."""
+    return name.lower().replace("_", "-")
 
 
 def _flag_name(token: str) -> str:
-    """Return the flag in ``--name`` or ``--name=value``."""
-    if token.startswith("--") and "=" in token:
+    """Return the flag in ``--name``, ``--name=value``, or ``-W=value``."""
+    if token.startswith("-") and "=" in token:
         return token.split("=", 1)[0]
     return token
 
 
 def _is_secret_flag(name: str) -> bool:
-    """True when ``name`` carries a DSN or a password."""
-    lowered = name.lower()
-    if lowered in _SECRET_FLAGS:
+    """True when ``name`` carries a DSN or a password.
+
+    ``_`` is rewritten to ``-`` before the comparison, so ``--db_password``
+    and ``--api_key`` are secret flags. ``-W`` is a secret flag. The value
+    after it, and ``-Wvalue``, are masked.
+    """
+    normalised = _normalise_flag(name)
+    if normalised in _SECRET_FLAG_EXACT:
         return True
-    return lowered.endswith(("-password", "-passwd", "-dsn", "-secret", "-api-key"))
+    stem = normalised.lstrip("-")
+    return any(marker in stem for marker in _SECRET_STEM_MARKERS)
 
 
-def mask_argv(argv: Sequence[str]) -> list[str]:
+def _attached_short_w(token: str) -> bool:
+    """True for ``-Wvalue`` (the value is glued to ``-W``)."""
+    return (
+        len(token) > 2
+        and token.startswith("-")
+        and not token.startswith("--")
+        and token[1] in "Ww"
+        and "=" not in token
+    )
+
+
+def _equals_parts(token: str) -> tuple[str, str] | None:
+    """Split ``--flag=value`` or ``-W=value``. A token without ``=`` returns None."""
+    if token.startswith("-") and "=" in token:
+        flag, value = token.split("=", 1)
+        if len(flag) > 1:
+            return flag, value
+    return None
+
+
+def _starts_secret_flag(token: str) -> bool:
+    """True when ``token`` is itself a secret flag, not a secret value.
+
+    An env assignment such as ``PGPASSWORD=value`` contains the word
+    ``password`` but it is not a flag. Only tokens that start with ``-``
+    are flags.
+    """
+    if not token.startswith("-"):
+        return False
+    if _attached_short_w(token):
+        return True
+    return _is_secret_flag(_flag_name(token))
+
+
+def _env_name_is_fully_secret(name: str) -> bool:
+    """True when the whole ``NAME=value`` value is a password or a key."""
+    upper = name.upper()
+    if upper in {"PGPASSWORD", "PASSWORD", "PASSWD", "PWD", "PASS"}:
+        return True
+    return upper.endswith(("_PASSWORD", "_PWD", "_TOKEN", "_SECRET", "_KEY"))
+
+
+def _env_name_is_url(name: str) -> bool:
+    """True when ``NAME`` holds a URL and only the userinfo should be masked."""
+    upper = name.upper()
+    return upper == "DATABASE_URL" or upper.endswith(("_URL", "_DSN"))
+
+
+def _mask_env_assignments(text: str) -> str:
+    """Mask ``NAME=value`` and ``name = value`` assignments in ``text``.
+
+    ``PGPASSWORD`` and names ending in ``_PASSWORD``, ``_PWD``, ``_TOKEN``,
+    ``_SECRET``, or ``_KEY`` lose the whole value. ``DATABASE_URL`` and names
+    ending in ``_URL`` or ``_DSN`` keep the name and the host; a password in
+    the value is masked. Other assignments are left as written.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group("name")
+        value = match.group("value")
+        if _env_name_is_fully_secret(name):
+            masked_value = "***"
+        elif _env_name_is_url(name):
+            masked_value = redact_secrets(value)
+        else:
+            return match.group(0)
+        return f"{match.group('prefix')}{name}{match.group('eq')}{masked_value}"
+
+    return _ENV_ASSIGNMENT.sub(replace, text)
+
+
+def _mask_plain_token(token: str) -> str:
+    """Mask a token that is not a secret flag.
+
+    Env assignments are masked first, then any URL or ``pwd=`` form still
+    in the token.
+    """
+    return redact_secrets(_mask_env_assignments(token))
+
+
+def _is_public_code_version(value: str) -> bool:
+    """True when ``value`` is safe to store as a code version.
+
+    A hex SHA (4–40 characters) is safe. A short tag of at most 12
+    characters is safe (``not-a-sha`` is 9). A descriptive label that
+    contains a space or ``/`` is safe when it has no password in it.
+    A single free-form token longer than 12 characters is not a version.
+    """
+    if _HEX_SHA.fullmatch(value) or _SHORT_TAG.fullmatch(value):
+        return True
+    if any(ch.isspace() for ch in value) or "/" in value:
+        return redact_secrets(value) == value
+    return False
+
+
+def _mask_code_version_token(value: str) -> str:
+    """Redact one ``--code-version`` argument for the recorded command.
+
+    A public version is kept. A value that contains a password is stored
+    with the password removed. Any other free-form value becomes ``***``.
+    """
+    redacted = redact_secrets(value)
+    if _is_public_code_version(value) and redacted == value:
+        return value
+    if redacted != value:
+        return redacted
+    return "***"
+
+
+def _mask_secret_slot(value: str, *, preserve_structured_secrets: bool) -> str:
+    """Hide a secret-flag value.
+
+    Argv slots are replaced with ``***``. A command string keeps a URL's
+    host: the password is removed and the rest of the URL stays, because
+    the string is a record of the export, not only a secret slot.
+    """
+    if not preserve_structured_secrets:
+        return "***"
+    redacted = _mask_plain_token(value)
+    if redacted != value or "***" in value:
+        return redacted
+    return "***"
+
+
+def mask_argv(
+    argv: Sequence[str],
+    *,
+    split_commands: bool = True,
+    preserve_structured_secrets: bool = False,
+) -> list[str]:
     """Mask DSN passwords and password-like values in CLI arguments.
 
-    A value after ``--dsn`` or ``--password`` becomes ``***``. Every other
-    argument goes through ``redact_secrets``, which masks a password inside
-    a URL and leaves the rest of the argument.
+    A value after a secret flag becomes ``***``, including ``--flag=value``,
+    ``-W value``, and ``-Wvalue``. The next token is not treated as that
+    value when it is itself a secret flag, so ``--dsn --password <secret>``
+    still hides ``<secret>``. Every other argument is masked as plain text.
+    ``--dataset-export-command`` is tokenised and masked as a command.
+    ``--code-version`` is redacted before it is recorded.
     """
     masked: list[str] = []
-    hide_next = False
-    for token in argv:
-        if hide_next:
-            masked.append("***")
-            hide_next = False
+    index = 0
+    tokens = list(argv)
+    while index < len(tokens):
+        token = tokens[index]
+        if not token.startswith("-"):
+            masked.append(_mask_plain_token(token))
+            index += 1
             continue
-        name = _flag_name(token)
-        if _is_secret_flag(name):
-            if token.startswith("--") and "=" in token:
-                flag = token.split("=", 1)[0]
-                masked.append(f"{flag}=***")
+        if _attached_short_w(token):
+            masked.append(f"{token[:2]}***")
+            index += 1
+            continue
+        parts = _equals_parts(token)
+        name = parts[0] if parts is not None else _flag_name(token)
+        if _normalise_flag(name) in _CODE_VERSION_FLAGS:
+            if parts is not None:
+                masked.append(f"{parts[0]}={_mask_code_version_token(parts[1])}")
+                index += 1
+                continue
+            masked.append(token)
+            if index + 1 < len(tokens):
+                masked.append(_mask_code_version_token(tokens[index + 1]))
+                index += 2
             else:
-                masked.append(token)
-                hide_next = True
+                index += 1
             continue
-        masked.append(redact_secrets(token))
+        if split_commands and _normalise_flag(name) in _EXPORT_COMMAND_FLAGS:
+            if parts is not None:
+                masked.append(f"{parts[0]}={mask_command_string(parts[1])}")
+                index += 1
+                continue
+            masked.append(token)
+            if index + 1 < len(tokens):
+                masked.append(mask_command_string(tokens[index + 1]))
+                index += 2
+            else:
+                index += 1
+            continue
+        if _is_secret_flag(name):
+            if parts is not None:
+                masked.append(
+                    f"{parts[0]}={_mask_secret_slot(parts[1], preserve_structured_secrets=preserve_structured_secrets)}"
+                )
+                index += 1
+                continue
+            masked.append(token)
+            if index + 1 >= len(tokens) or _starts_secret_flag(tokens[index + 1]):
+                index += 1
+                continue
+            masked.append(
+                _mask_secret_slot(
+                    tokens[index + 1],
+                    preserve_structured_secrets=preserve_structured_secrets,
+                )
+            )
+            index += 2
+            continue
+        masked.append(_mask_plain_token(token))
+        index += 1
     return masked
+
+
+def mask_command_string(text: str) -> str:
+    """Mask passwords in one command string, then join it again.
+
+    The string is split with ``shlex.split``. A ``ValueError`` (an unmatched
+    quote) falls back to a whitespace split. The tokens go through
+    ``mask_argv`` and are joined with ``shlex.join``. A URL keeps its host.
+    """
+    prepared = _mask_env_assignments(redact_secrets(text.strip()))
+    try:
+        tokens = shlex.split(prepared)
+    except ValueError:
+        tokens = prepared.split()
+    if not tokens:
+        return prepared
+    masked = mask_argv(
+        tokens,
+        split_commands=False,
+        preserve_structured_secrets=True,
+    )
+    # Flag values that were blanked have to be joined. A string that only
+    # needed URL or env redaction is returned as redacted, so ``DATABASE_URL=``
+    # stays at the start instead of gaining shell quotes.
+    if masked == tokens:
+        return redact_secrets(prepared)
+    return redact_secrets(shlex.join(masked))
 
 
 def format_invocation(module: str, argv: Sequence[str] | None, *, documented: str) -> str:
@@ -142,7 +388,8 @@ def format_invocation(module: str, argv: Sequence[str] | None, *, documented: st
     ``argv is None`` means a library call with no invocation. ``documented``
     is returned, which for this trainer is ``DOCUMENTED_COMMAND``. A list,
     including an empty list, is a real invocation. Passwords in the
-    arguments are masked.
+    arguments are masked. The module name is masked again so a URL placed
+    there cannot keep its password.
     """
     if argv is None:
         return documented
@@ -156,13 +403,23 @@ def format_invocation(module: str, argv: Sequence[str] | None, *, documented: st
 def resolve_code_version(explicit: str | None = None) -> str:
     """Return the code version written into the metrics JSON.
 
-    An explicit ``--code-version`` value is kept as given. Otherwise this
-    runs ``git rev-parse --short HEAD`` in the repo root. When git is
-    missing, the directory is not a repository, or the answer is not a
-    hex SHA, the result is ``unknown``. A missing git does not raise.
+    An explicit ``--code-version`` is stripped and redacted before it is
+    stored. A hex SHA, a short tag, or a descriptive label with no password
+    is kept. A URL loses its password. A free-form token that is not a
+    version is ``unknown``, so a password is not written into this field.
+    Otherwise this runs ``git rev-parse --short HEAD`` in the repo root.
+    When git is missing, the directory is not a repository, the call exceeds
+    five seconds, or the answer is not a hex SHA, the result is ``unknown``.
+    A missing git does not raise.
     """
     if explicit is not None and explicit.strip():
-        return explicit.strip()
+        value = explicit.strip()
+        redacted = redact_secrets(value)
+        if _is_public_code_version(value) and redacted == value:
+            return value
+        if redacted != value:
+            return redacted
+        return "unknown"
     try:
         output = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -204,7 +461,7 @@ def read_sidecar_metadata(dataset_path: Path) -> dict[str, object] | None:
         return None
     try:
         loaded = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(loaded, dict):
         return None
@@ -235,24 +492,42 @@ def command_from_metadata(meta: Mapping[str, object] | None) -> str | None:
     for key in _EXPORT_COMMAND_KEYS:
         value = meta.get(key)
         if isinstance(value, str) and value.strip():
-            return redact_secrets(value.strip())
+            return mask_command_string(value)
     argv = meta.get("argv")
     if isinstance(argv, list):
         return _command_from_argv_list(argv)
     return None
 
 
+def _coerce_export_flag(value: object) -> bool | None:
+    """Map a sidecar flag to true, false, or unknown.
+
+    Real booleans are kept. The strings ``true``, ``1``, and ``yes`` are
+    true. The strings ``false``, ``0``, and ``no`` are false. Any other
+    value is unknown (``None``) and is not treated as true.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in _TRUE_EXPORT_WORDS:
+            return True
+        if token in _FALSE_EXPORT_WORDS:
+            return False
+    return None
+
+
 def _export_flag(meta: Mapping[str, object] | None, export_command: str | None) -> bool | None:
     """Whether the input file came from a database export.
 
-    A boolean ``input_from_database_export`` on the sidecar wins. Otherwise
-    a known export command means the file came from that export. Otherwise
-    the answer is unknown (``None``), not a guess of false.
+    A boolean or a recognised string on the sidecar wins, including false.
+    An unrecognised value is unknown and does not become true just because
+    a command was recorded. With no sidecar value, a known export command
+    means the file came from that export. Otherwise the answer is unknown
+    (``None``), not a guess of false.
     """
     if meta is not None and "input_from_database_export" in meta:
-        value = meta["input_from_database_export"]
-        if isinstance(value, bool):
-            return value
+        return _coerce_export_flag(meta["input_from_database_export"])
     if export_command:
         return True
     return None
@@ -271,7 +546,7 @@ def resolve_dataset_provenance(
     meta = read_sidecar_metadata(dataset_path)
     command = command_from_metadata(meta)
     if command is None and cli_export_command is not None and cli_export_command.strip():
-        command = redact_secrets(cli_export_command.strip())
+        command = mask_command_string(cli_export_command)
     return command, _export_flag(meta, command)
 
 
@@ -279,7 +554,7 @@ def _stored_export_command(value: str | None) -> str | None:
     """Mask secrets in an export command. Blank becomes null."""
     if value is None or not value.strip():
         return None
-    return redact_secrets(value.strip())
+    return mask_command_string(value)
 
 
 def real_database_metrics_text(from_export: bool | None) -> str:
@@ -684,6 +959,16 @@ def write_metrics(payload: Mapping[str, object], path: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def redacted_output_path(value: str) -> Path:
+    """Return ``--out`` with passwords removed.
+
+    The path that is parsed, the path that is printed, and the path that is
+    written are the same path. ``user:password@host`` in that path loses the
+    password.
+    """
+    return Path(redact_secrets(value))
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the CLI parser."""
     parser = argparse.ArgumentParser(
@@ -700,7 +985,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="JSON prop lines for grading. Omit when no lines are available.",
     )
-    parser.add_argument("--out", required=True, type=Path, help="Metrics JSON path.")
+    parser.add_argument("--out", required=True, type=redacted_output_path, help="Metrics JSON path.")
     parser.add_argument("--seed", type=int, default=SEED, help="Model seed. Default: 158.")
     parser.add_argument(
         "--code-version",
@@ -780,7 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(metrics))
-    print(f"wrote {args.out}")
+    print(f"wrote {redact_secrets(str(args.out))}")
     return 0
 
 

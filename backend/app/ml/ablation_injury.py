@@ -78,6 +78,7 @@ from app.ml.train_baseline import (
     format_invocation,
     load_dataset,
     load_prop_lines,
+    redacted_output_path,
     resolve_code_version,
     write_metrics,
 )
@@ -1133,7 +1134,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="JSON prop lines for grading. Omit when no lines are available.",
     )
-    parser.add_argument("--out", required=True, type=Path, help="Ablation JSON path.")
+    parser.add_argument("--out", required=True, type=redacted_output_path, help="Ablation JSON path.")
     parser.add_argument("--report", type=Path, default=None, help="Optional markdown report path.")
     parser.add_argument("--seed", type=int, default=SEED, help="Model seed. Default: 158.")
     parser.add_argument(
@@ -1184,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(payload))
-    print(f"wrote {args.out}")
+    print(f"wrote {redact_secrets(str(args.out))}")
     return 0
 
 

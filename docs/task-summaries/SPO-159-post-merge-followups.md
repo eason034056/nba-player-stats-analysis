@@ -56,6 +56,16 @@ No frontend, script, or notebook reads these keys. Writers and readers:
 - `backend/tests/test_spo159_post_merge_followups.py` covers the new behaviour.
 - `docs/decisions/SPO-158/baseline_metrics_synthetic.json` and `baseline_metrics_real.json` are historical outputs. They were not edited. The real file already has hand-written `dataset_export_command` and `code_version` keys.
 
+## QA follow-up (PR 144)
+
+Recorded commands now mask secret flags after `_` is normalised to `-`, including `-W`, and they mask `NAME=value` assignments (`PGPASSWORD`, `*_PASSWORD`, `*_PWD`, `*_TOKEN`, `*_SECRET`, `*_KEY`, and URL-shaped `DATABASE_URL` / `*_URL` / `*_DSN`). A command string is split with `shlex.split` (whitespace if the quotes are broken), passed through that masking, and joined again. `redact_secrets` also covers scheme-less `user:password@host` and `pwd=`, `pass=`, `passwd=`, `token=`, `api_key=`. Adjacent secret flags no longer hide each other. `--code-version` is redacted before it is stored: a hex SHA, a short tag (at most 12 characters, so `not-a-sha` is kept), or a descriptive label with a space or `/` and no password is kept; a URL keeps its host; any other free-form token is `unknown` in the field and `***` in the command. `wrote <path>` and the parsed `--out` path use the same redaction. A non-UTF-8 sidecar is ignored. Sidecar `input_from_database_export` accepts booleans and the strings `true`/`1`/`yes` and `false`/`0`/`no`; anything else stays unknown and is not rewritten to true.
+
+`backend/tests/test_pr144_provenance_qa.py` is QA's file, committed unchanged. Its `test_leak_` and `test_bug_` tests pass.
+
+Full backend suite, from `backend/`, against throwaway Postgres 16 at `127.0.0.1:5441` with `DATABASE_URL` set to that server and `psql` on `PATH`: **2226 passed, 17 skipped, 4 xfailed, 0 failed** (161.80s).
+
+Mutation: removing the `_` to `-` rewrite in flag names made `test_leak_password_flag_spellings_mask_argv_misses` fail on `--api_key` and `--db_url`. The rewrite was restored and that test passed.
+
 ## Follow-ups
 
 - When `build_dataset` writes `command` or `argv` into `<file>.meta.json`, the trainer will pick it up. Until then, pass `--dataset-export-command`.
