@@ -42,6 +42,12 @@ per catalog market, ``prop_line_<market>``. A snapshot counts when
 A snapshot after T is out. ``--exclude-props-at-T`` defaults off and drops
 only the equal instant. The placeholder flag does not apply to those columns.
 
+``assert_multiseason_line_free_span`` is the SPO-168 read gate. It accepts
+only 2020 through 2025, which is 2020-21 through 2025-26. Season 2026 is
+2026-27 and raises. ``export_dataset`` does not call this gate, so a test
+can still assemble one 2026 row to check the injury clock. The multi-season
+trainer calls the gate before it builds a fold.
+
 This command does not write ``predictions`` and does not create a feature
 table. It is not imported by the API.
 """
@@ -89,6 +95,7 @@ from app.ml.absence import (
     team_absences,
 )
 from app.ml.asof import DEFAULT_HOURS_BEFORE_TIP, T_RULE, prediction_instant
+from app.ml.baseline import EXCLUDED_SEASON
 from app.ml.features import COUNT_COLUMNS, features_for_target, form_column_names
 from app.ml.game_odds import (
     MEASUREMENT_SQL,
@@ -228,6 +235,48 @@ def parse_seasons(text: str) -> tuple[int, int]:
     if end < start:
         raise argparse.ArgumentTypeError("season end is before start; both ends are inclusive")
     return start, end
+
+
+# Inclusive BDL start years for the SPO-168 export.
+# 2020 is the 2020-21 season. 2025 is the 2025-26 season.
+MULTISEASON_LINE_FREE_START = 2020
+MULTISEASON_LINE_FREE_END = 2025
+
+
+def assert_multiseason_line_free_span(season_start: int, season_end: int) -> tuple[int, int]:
+    """Return the span when it is the 2020-21 through 2025-26 export.
+
+    2026-27 is BDL season 2026. Games from October 2026 on carry that year.
+    This function rejects that year. It also rejects any other span, including
+    the wider export ``2015:2025``. ``export_dataset`` does not call this
+    function. The multi-season trainer does, before a fold is built.
+
+    Args:
+        season_start: First output season, inclusive.
+        season_end: Last output season, inclusive.
+
+    Returns:
+        ``(2020, 2025)`` when that is the request.
+
+    Raises:
+        DatasetError: the span is not ``2020:2025``, or either end is 2026
+            or later.
+    """
+    if season_start >= EXCLUDED_SEASON or season_end >= EXCLUDED_SEASON:
+        raise DatasetError(
+            "2026-27 is not read. "
+            f"Requested {season_start}:{season_end}."
+        )
+    if (
+        season_start != MULTISEASON_LINE_FREE_START
+        or season_end != MULTISEASON_LINE_FREE_END
+    ):
+        raise DatasetError(
+            "the line-free multi-season export reads "
+            f"{MULTISEASON_LINE_FREE_START}:{MULTISEASON_LINE_FREE_END} only. "
+            f"Requested {season_start}:{season_end}."
+        )
+    return season_start, season_end
 
 
 def _iso_date(text: str) -> date:

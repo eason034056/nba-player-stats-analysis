@@ -1,0 +1,41 @@
+# SPO-168 leakage risks
+
+The trainer reads an export. It does not open a database. The risks below are about what that export is allowed to contain, and what this code does when a bad row shows up.
+
+## 2026-27 is not read
+
+BDL season 2026 is the 2026-27 season. Games on or after 2026-10-01 belong to that season. `split_multiseason` raises when either signal is present. The row is not dropped into an unused bucket, and it is not trained or scored.
+
+`assert_multiseason_line_free_span` raises when an export span is anything other than 2020 through 2025. `export_dataset` does not call that function. The existing injury-clock tests still assemble one 2026 row. The multi-season trainer calls the span check before it builds a fold, and the split raises again if a 2026-27 row is already in the file.
+
+## The line is not a feature
+
+The matrix is built from `line_free_feature_names` only. That list is box-score form plus injury columns. The guard rejects a prop line, an opening game-odds column, a price, a vig, an implied probability, a line-movement field, a post-tip box score, and a label.
+
+A prop column may remain on the export so the prediction record can store `evaluation_line`. The copy happens after the matrix is built. The fit never receives that column.
+
+T is still tip minus 3 hours, from the export. Same-day and later games stay out of the form windows under the existing prior-date rule. This split does not add a second clock.
+
+## Time order
+
+Train is seasons 2020 through 2023. Validation is 2024. The test is 2025. A date has to fall inside the Oct-Jun season named by the season integer. October through December use that calendar year. January through June use the previous October. July, August, and September raise.
+
+For each fold, the latest training date is strictly before the earliest score date. The test fold trains on 2020-21 through 2023-24 only. It does not add 2024-25, so the season used to choose settings is not also inside the test fit.
+
+Playoffs and rows whose `info_source` is not `pregame` are counted and left out. A stand-in row is built from information that is not the pregame report. Training on it would leak that source into the fit.
+
+## Placeholder lines
+
+Real openers for the regular season are 2026-01-27 through 2026-03-22. Real openers for the playoffs are 2026-06-03 through 2026-06-13. The playoff dates are real and out of scope, because this model is regular season only.
+
+Every other prop stamp in 2024-25 and 2025-26 is a placeholder, first seen by T. Using a placeholder as if it were the opener makes the edge `prediction - line` look like a number the bettor could have had. The prediction record labels the class. Primary pick evaluation uses the real-opener dates only. Placeholder dates are secondary. 2024-25 is validation, so its lines are placeholders, and they are not a test result.
+
+Choosing the margin `m` on 2024-25 means choosing it on placeholder lines. That is a limit of this split. The test season is not used to choose `m` again.
+
+## Injury coverage
+
+Official injury rows for 2020-21 through 2023-24 are being backfilled by the backend work in SPO-167. Player ids on those rows are not matched yet. Until both of those are in the export, an injury feature on those seasons is missing or attached to the wrong player.
+
+`injury_coverage_by_season` reports, for each season in a fold, the share of rows with any official injury value. A zero counts as a value. A null does not. This PR does not run that function on a real export, so this file has no coverage number.
+
+The real run waits for that backfill and for the player-id match. A fit before that is a box-score fit on the seasons where the injury columns are entirely missing. The existing rule drops an all-missing training column. The provenance lists those dropped columns. Do not read a missing injury column as "the player is healthy."
