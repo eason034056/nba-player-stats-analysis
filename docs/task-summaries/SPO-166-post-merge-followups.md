@@ -83,6 +83,12 @@ Everything else is masked. A port, path, query, or fragment is masked before the
 
 None for this ticket. `pass=` and `token=` are still not masked by `redact_secrets`. Recorded commands and failed-write stderr mask them through `_redact_provenance`.
 
+## Merge with dev
+
+`origin/dev` at `2b6cea3` already had a public `assert_nba_league` (`edge_vs_line` imports it). The only conflict was `retrain_two_seasons.py`. Dev's function stayed: it names the role, returns on an empty frame, and rejects a missing league column. `split_two_seasons` calls `assert_nba_league(frame, role="dataset")`. The private helper from this branch was not kept. The failed-write redactor, the UTC-day `as_date` note, and the `date`-column call sites stayed. The SPO-166 test now matches dev's message `league == 'nba'`.
+
+Affected tests with `DATABASE_URL=""`: 222 passed. Full backend suite with `DATABASE_URL=""`: 2162 passed, 388 skipped, 3 xfailed, 3 failed. Those three read `DATABASE_URL` and open a database (`test_cli_twice_prints_coverage_and_writes_zero_on_the_rerun`, `test_cli_dry_run_alone_does_not_fetch_and_dry_run_fetch_does`, `test_pause_cli_exits_1_and_prints_the_pause`). An empty value makes the client use `127.0.0.1:5432`, where nothing is listening. The same three passed against the throwaway server on `127.0.0.1:5441`. Full backend suite on that server: 2535 passed, 17 skipped, 4 xfailed, 0 failed. `TestVpcIdConsole` still skips because `terraform` is not on `PATH`.
+
 ## Progress notes (for the docs PR)
 
 SPO-166 is a small follow-up on `dev` after #144 and #145. Failed output writes hide a scheme-less password, including a letter password on a dotted host, without changing the path that is opened. Code version text agrees after a newline. Plural secret env names are masked. The two-season split requires league `nba`. `as_date` uses the UTC day for an aware datetime and is only called on the stored `date` column. Full backend suite after the dotted-host fix: 2309 passed, 17 skipped, 4 xfailed.

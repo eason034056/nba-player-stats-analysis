@@ -11,14 +11,19 @@ Two filename patterns:
   exact quarter hour. A file stamped at exactly T is a few seconds late,
   so a decision at 4:00 PM uses ``03_45PM``.
 
-``report_slot`` is pure. It does not touch the network or the clock.
+``report_slot`` is the exact file for a decision time. ``choose_posted_report``
+is the backfill fallback used when that file is missing: the newest earlier
+file inside ``FALLBACK_WINDOW`` (24 hours), and never a file after the
+decision time. Both are pure. They do not touch the network or the clock.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 EASTERN = ZoneInfo("America/New_York")
@@ -31,8 +36,19 @@ MINUTE_FORMAT_START = datetime(2025, 12, 22, 9, 0, tzinfo=EASTERN)
 
 CDN_BASE = "https://ak-static.cms.nba.com/referee/injury/"
 
-# 2018-19 through 2020-21 are out of scope. 2021 is the 2021-22 season.
-EARLIEST_SEASON_START_YEAR = 2021
+# 2018-19 and 2019-20 are out of scope. 2020 is the 2020-21 season.
+EARLIEST_SEASON_START_YEAR = 2020
+
+# How far before T a missing exact file may look. The walk starts at the
+# exact slot and steps backward, so the same Eastern date comes first and
+# the previous evening comes after that. 24 hours reaches that previous
+# evening and stops. A file after T is not a candidate.
+FALLBACK_WINDOW = timedelta(hours=24)
+
+# 24 hours of quarter-hour files is 96 names. One extra step reaches the
+# floor of the window. A walk that uses every step without reaching that
+# floor is truncated, not a finished miss.
+CANDIDATE_STEP_CAP = 97
 
 _SEASON = re.compile(r"(\d{4})(?:-(\d{2}|\d{4}))?")
 _HOUR_MARKS = frozenset({30})
@@ -186,10 +202,10 @@ def slots_for_tips(tips: list[datetime] | tuple[datetime, ...]) -> list[SlotKey]
 def parse_season_start_year(text: str) -> int:
     """Start year of a season label.
 
-    ``2021-22`` and ``2021`` are both the 2021-22 season. A label whose
+    ``2020-21`` and ``2020`` are both the 2020-21 season. A label whose
     second year is not the next year is refused. A start year before
-    ``EARLIEST_SEASON_START_YEAR`` (2021) is refused. 2018-19 through
-    2020-21 are out of scope.
+    ``EARLIEST_SEASON_START_YEAR`` (2020) is refused. 2018-19 and 2019-20
+    are out of scope.
 
     Args:
         text: ``YYYY`` or ``YYYY-YY`` or ``YYYY-YYYY``.
@@ -220,3 +236,131 @@ def parse_season_start_year(text: str) -> int:
             f"{(EARLIEST_SEASON_START_YEAR + 1) % 100:02d} are out of scope"
         )
     return year
+
+
+@dataclass(frozen=True)
+class PostedChoice:
+    """What the fallback resolver decided for one decision time.
+
+    ``kind`` is ``use`` (ingest ``chosen``), ``probe`` (fetch ``probe``
+    next), or ``miss`` (every candidate in the window is missing).
+    ``report_at`` is ``chosen.instant`` and is never after the decision
+    time. ``exact`` is the file ``report_slot`` names for that time.
+    """
+
+    kind: Literal["use", "probe", "miss"]
+    exact: SlotKey
+    chosen: SlotKey | None
+    report_at: datetime | None
+    probe: SlotKey | None
+    truncated: bool = False
+
+
+def candidate_slots(
+    moment: datetime, *, window: timedelta = FALLBACK_WINDOW
+) -> tuple[SlotKey, ...]:
+    """Exact slot for ``moment``, then earlier slots, newest first.
+
+    Every candidate's instant is at or before ``moment`` and not older
+    than ``moment - window``. The first item is ``report_slot(moment)``.
+    The next item is the file that function would name one instant
+    earlier, and so on. Hour files step one hour. Minute files step
+    15 minutes. A file published after ``moment`` is not included.
+
+    Args:
+        moment: Aware decision time.
+        window: How far back to look. The default is 24 hours.
+
+    Returns:
+        At least the exact slot.
+
+    Raises:
+        ValueError: ``moment`` has no timezone.
+    """
+    exact = report_slot(moment)
+    moment_utc = _as_eastern(moment).astimezone(UTC)
+    floor = moment_utc - window
+    found: list[SlotKey] = [exact]
+    seen = {exact.url}
+    cursor_utc = exact.instant.astimezone(UTC)
+    # Subtract in UTC, the same way ``_latest_mark`` walks. Subtracting a
+    # microsecond from an Eastern instant at 03:00 on a spring-forward
+    # morning names 02:59, which does not exist. zoneinfo turns that into
+    # an instant after T, and the walk then stops.
+    for _ in range(CANDIDATE_STEP_CAP):
+        earlier = report_slot(cursor_utc - timedelta(microseconds=1))
+        earlier_utc = earlier.instant.astimezone(UTC)
+        if earlier_utc > moment_utc or earlier_utc < floor:
+            break
+        cursor_utc = earlier_utc
+        if earlier.url in seen:
+            # Fall-back repeats a wall clock and both copies share one
+            # filename. Keep stepping. Stopping here would drop the
+            # previous evening.
+            continue
+        found.append(earlier)
+        seen.add(earlier.url)
+    return tuple(found)
+
+
+def choose_posted_report(
+    moment: datetime,
+    known: Mapping[str, str],
+    *,
+    window: timedelta = FALLBACK_WINDOW,
+) -> PostedChoice:
+    """Pick the newest already-posted file at or before ``moment``.
+
+    ``known`` maps a candidate URL to ``stored`` or ``missing``. A URL
+    that is absent is unknown. The walk is newest first, starting at
+    the exact slot. A stored exact file wins and earlier files are not
+    considered. A missing exact file yields the newest stored candidate
+    inside the window. An unknown candidate is returned as ``probe`` so
+    the caller fetches that one next. When every candidate is missing,
+    the result is ``miss``.
+
+    A URL in ``known`` whose slot is after ``moment`` is ignored. It is
+    not in ``candidate_slots``.
+
+    Args:
+        moment: Aware decision time T.
+        known: URL to ``stored`` or ``missing``.
+        window: Passed to ``candidate_slots``.
+
+    Returns:
+        A ``PostedChoice``. ``report_at`` is set only when ``kind`` is ``use``.
+
+    Raises:
+        ValueError: ``moment`` has no timezone, or a known status is not
+            ``stored`` or ``missing``.
+    """
+    slots = candidate_slots(moment, window=window)
+    exact = slots[0]
+    for slot in slots:
+        state = known.get(slot.url)
+        if state is None:
+            return PostedChoice(
+                kind="probe",
+                exact=exact,
+                chosen=None,
+                report_at=None,
+                probe=slot,
+            )
+        if state == "stored":
+            return PostedChoice(
+                kind="use",
+                exact=exact,
+                chosen=slot,
+                report_at=slot.instant,
+                probe=None,
+            )
+        if state != "missing":
+            raise ValueError(f"known status must be stored or missing, got {state!r}")
+    return PostedChoice(
+        kind="miss",
+        exact=exact,
+        chosen=None,
+        report_at=None,
+        probe=None,
+        truncated=len(slots) == CANDIDATE_STEP_CAP + 1,
+    )

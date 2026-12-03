@@ -114,7 +114,7 @@ def test_split_two_seasons_requires_league_nba() -> None:
             _split_row(season=2025, date="2026-02-01", bdl_game_id=2),
         ]
     )
-    with pytest.raises(RetrainError, match="league 'nba'"):
+    with pytest.raises(RetrainError, match="league == 'nba'"):
         split_two_seasons(mixed, cutoff)
 
 

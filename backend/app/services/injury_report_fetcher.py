@@ -222,6 +222,7 @@ async def fetch_urls(
     client: httpx.AsyncClient,
     recheck_missing: bool = False,
     reuse_stored: bool = True,
+    limiter: RateLimiter | None = None,
 ) -> RunReport:
     """Fetch ``urls`` in order, or skip the ones already recorded.
 
@@ -241,11 +242,15 @@ async def fetch_urls(
         client: HTTPX client. Tests pass one with a fake transport.
         recheck_missing: True for the live current slot.
         reuse_stored: False only to re-request a URL that is already stored.
+        limiter: Shared gap. None builds a new limiter for this call.
+            The backfill passes one limiter so a later one-URL call still
+            waits ``MIN_GAP_SECONDS`` after the previous HTTP call.
 
     Returns:
         A ``RunReport``. ``paused`` means the caller should stop.
     """
-    limiter = RateLimiter(clock)
+    if limiter is None:
+        limiter = RateLimiter(clock)
     results: list[FetchResult] = []
     requests_made = 0
     streak = 0

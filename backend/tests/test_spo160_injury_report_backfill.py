@@ -273,8 +273,9 @@ def test_default_seasons_are_2024_and_2025() -> None:
     assert injury_season_list(None, [], []) == [2024, 2025]
     assert injury_season_list(["2024-25", "2025-26"], [], []) == [2024, 2025]
     assert injury_season_list([], [], [2024]) == [2024]
+    assert injury_season_list(["2020-21"], [], []) == [2020]
     with pytest.raises(ValueError):
-        injury_season_list(["2020-21"], [], [])
+        injury_season_list(["2019-20"], [], [])
 
 
 def test_plan_keeps_one_slot_per_shared_tip() -> None:
@@ -402,9 +403,9 @@ async def test_coverage_counts_found_missing_bad_pdf_and_not_yet_submitted(
     assert report.rows_parsed == 2
     assert report.not_yet_submitted == 1
     assert report.rows_written == 2
-    assert report.match_rate == MATCH_RATE == "not wired"
+    assert report.match_rate == MATCH_RATE == "wired"
     assert report.missing_dates == (date(2024, 11, 15),)
-    assert "match_rate=not wired" in text
+    assert "match_rate=wired" in text
     assert "missing_dates=2024-11-15" in text
     assert PLAYER.split(",")[0] not in text
     assert PLAYER.split(",")[0] not in caplog.text
@@ -544,7 +545,7 @@ async def test_dry_run_writes_zero_rows_and_prints_coverage(
     assert report.rows_written == 0
     assert report.rows_parsed == 0
     assert report.requests_made == 0
-    assert "match_rate=not wired" in text
+    assert "match_rate=wired" in text
     assert transport.urls == []
     assert _done_files(store) == []
     assert snapshot == after
@@ -625,10 +626,10 @@ async def test_block_pauses_and_does_not_speed_up(
 
 
 @pytest.mark.asyncio
-async def test_catalog_is_not_passed(
+async def test_catalog_is_passed(
     scratch_conn: asyncpg.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ingest_report is called with no player catalog."""
+    """One season builds one catalog and passes that same object on every ingest."""
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), TIP_A, False)])
     url = slots_for_tips([TIP_A])[0]
     seen: list[object] = []
@@ -646,7 +647,7 @@ async def test_catalog_is_not_passed(
         dry_run=False, no_fetch=False, restart=False,
     )
     assert seen
-    assert all(item is None for item in seen)
+    assert all(item is not None and item is seen[0] for item in seen)
 
 
 @pytest.mark.asyncio
@@ -764,8 +765,8 @@ def test_cli_twice_prints_coverage_and_writes_zero_on_the_rerun(
         assert "requests=1" in first_text
         assert "rows_written=0" in second_text
         assert "requests=0" in second_text
-        assert "match_rate=not wired" in first_text
-        assert "match_rate=not wired" in second_text
+        assert "match_rate=wired" in first_text
+        assert "match_rate=wired" in second_text
         assert PLAYER.split(",")[0] not in first_text + second_text
         assert len(transport.urls) == 1
     finally:

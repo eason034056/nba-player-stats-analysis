@@ -244,12 +244,18 @@ class TestReportSlot:
 
     @pytest.mark.parametrize(
         "text,year",
-        [("2021-22", 2021), ("2021", 2021), ("2025-26", 2025), ("2025-2026", 2025)],
+        [
+            ("2020-21", 2020),
+            ("2021-22", 2021),
+            ("2021", 2021),
+            ("2025-26", 2025),
+            ("2025-2026", 2025),
+        ],
     )
     def test_season_labels(self, text: str, year: int) -> None:
         assert parse_season_start_year(text) == year
 
-    @pytest.mark.parametrize("text", ["2018-19", "2019-20", "2020-21", "2021-23", "nope"])
+    @pytest.mark.parametrize("text", ["2018-19", "2019-20", "2021-23", "nope"])
     def test_early_and_bad_seasons_are_refused(self, text: str) -> None:
         with pytest.raises(ValueError):
             parse_season_start_year(text)
@@ -731,9 +737,22 @@ class TestCli:
         assert calls["n"] == 1
         assert "postgresql://" not in capsys.readouterr().err
 
-    def test_season_before_2021_22_exits_2(self, capsys: pytest.CaptureFixture[str]) -> None:
-        assert cli.main(["backfill", "--season", "2020-21", "--dry-run"]) == 2
+    def test_season_before_2020_21_exits_2(self, capsys: pytest.CaptureFixture[str]) -> None:
+        assert cli.main(["backfill", "--season", "2019-20", "--dry-run"]) == 2
         assert "out of scope" in capsys.readouterr().err
+
+    def test_season_2020_21_is_not_an_argument_error(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import asyncpg
+
+        async def connect(*_args: object, **_kwargs: object) -> None:
+            raise OSError("closed")
+
+        monkeypatch.setattr(asyncpg, "connect", connect)
+        code = cli.main(["backfill", "--season", "2020-21", "--dry-run"])
+        assert code == 1
+        assert "out of scope" not in capsys.readouterr().err
 
 
 class TestSchedulerFlag:

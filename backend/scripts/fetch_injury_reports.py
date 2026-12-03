@@ -7,7 +7,7 @@ Run from the repository root::
     python -m backend.scripts.fetch_injury_reports current
     python -m backend.scripts.fetch_injury_reports current --dry-run
 
-``backfill`` reads tip times from Postgres for that one season (2021-22 or
+``backfill`` reads tip times from Postgres for that one season (2020-21 or
 later), keeps one URL per shared tip, and fetches each URL once.
 ``current`` fetches the slot for now. ``current --dry-run`` prints that
 one URL. It does not open a database connection and it does not open a
@@ -16,7 +16,7 @@ those tips are what the URLs are built from, and then prints the URLs.
 It does not open a CDN socket. ``--at`` sets the clock for ``current``
 (an aware ISO timestamp). The database URL is never printed.
 
-Seasons before 2021-22 are refused. There is no HTTP route in this module.
+Seasons before 2020-21 are refused. There is no HTTP route in this module.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     backfill = sub.add_parser("backfill", help="one season of tip-minus-3-hour reports")
-    backfill.add_argument("--season", required=True, help="2021-22 or a later season")
+    backfill.add_argument("--season", required=True, help="2020-21 or a later season")
     backfill.add_argument(
         "--dry-run",
         action="store_true",
@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
 
     0 means the run finished (a 403 recorded as missing is still 0).
     1 means the database read failed or the fetcher paused.
-    2 means the arguments are wrong, including a season before 2021-22.
+    2 means the arguments are wrong, including a season before 2020-21.
     """
     args = _parser().parse_args(argv)
     try:

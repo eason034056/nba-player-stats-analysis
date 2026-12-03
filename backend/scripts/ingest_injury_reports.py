@@ -8,7 +8,8 @@ Run from the repository root::
 The cache directory is ``INJURY_PDF_DIR``. ``--dry-run`` parses and
 prints counts. It does not insert. A PDF that will not parse is counted
 as failed and the rest of the cache is still loaded. The database URL
-is never printed. There is no HTTP route in this module.
+is never printed. One player catalog is loaded for the run and passed
+to every report. There is no HTTP route in this module.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ if str(_BACKEND) not in sys.path:
 
 from app.dsn import redact_secrets  # noqa: E402
 from app.services.injury_report_ingest import ingest_store  # noqa: E402
+from app.services.injury_report_match import catalog_from_database  # noqa: E402
 from app.services.injury_report_store import LocalInjuryReportStore  # noqa: E402
 
 
@@ -60,7 +62,10 @@ async def _run(*, dry_run: bool) -> int:
         print(redact_secrets(str(exc), (password,)), file=sys.stderr)
         return 1
     try:
-        outcomes = await ingest_store(conn, _store(), dry_run=dry_run)
+        catalog = await catalog_from_database(conn, "nba")
+        outcomes = await ingest_store(
+            conn, _store(), dry_run=dry_run, catalog=catalog
+        )
     finally:
         await conn.close()
     failed = 0
