@@ -11,9 +11,9 @@ is scored once. 2026-27 raises. This module does not open a database and
 does not search hyperparameters.
 
 The fit uses :func:`app.ml.ablation_injury.fit_arm` and the locked
-histogram gradient boosting family. Pick hit rate, ROI, and date-cluster
-intervals are not computed here. :func:`attach_pick_scores` is the call
-site for that scorer after it is merged.
+histogram gradient boosting family. The line is not a training column.
+:func:`attach_pick_scores` calls :func:`app.ml.edge_picks.evaluate_edge_picks`
+after the fit. That scorer uses ``edge = prediction - line`` only.
 """
 
 from __future__ import annotations
@@ -37,9 +37,7 @@ from app.ml.baseline import (
     EXCLUDED_SEASON,
     HEADLINE_INFO_SOURCE,
     HEADLINE_SEASON_TYPE,
-    LINE_COLUMNS,
     NAIVE_COMPONENTS,
-    POST_TIP_COLUMNS,
     SUM_MARKETS,
     naive_projection,
 )
@@ -47,10 +45,13 @@ from app.ml.build_dataset import (
     MULTISEASON_LINE_FREE_END,
     MULTISEASON_LINE_FREE_START,
 )
-from app.ml.game_odds import ODDS_COLUMNS
-from app.ml.labels import CATALOG_MARKETS, label_column_names
-from app.ml.prop_lines import prop_line_column_names
-from app.ml.retrain_two_seasons import injury_feature_names
+from app.ml.edge_picks import evaluate_edge_picks
+from app.ml.line_free import (
+    assert_line_free_features,
+    is_denied_feature,
+    line_free_feature_names as _shared_line_free_feature_names,
+)
+from app.ml.prop_lines import prop_over_odds_column, prop_under_odds_column
 from app.ml.train_baseline import (
     FittedBaseline,
     _predict_probability,
@@ -84,14 +85,6 @@ LINE_CLASS_PLACEHOLDER = "placeholder_first_seen_by_t"
 LINE_CLASS_PLAYOFF_OPENER = "playoff_real_opener_out_of_scope"
 
 PICK_SCORER = "spo164_edge_vs_line"
-PICK_SCORER_PENDING = {
-    "status": "pending",
-    "scorer": PICK_SCORER,
-    "reason": (
-        "SPO-164 edge-vs-line evaluator is not on this branch. "
-        "Hit rate, ROI, and date-cluster intervals are not computed here."
-    ),
-}
 
 DOCUMENTED_EXPORT_COMMAND = (
     "ML_DATABASE_URL=postgresql://<user>@<host>:<port>/<db> "
@@ -100,21 +93,6 @@ DOCUMENTED_EXPORT_COMMAND = (
     "--out player_games.parquet"
 )
 
-# Case-folded. The union of this branch and the other line-free deny list.
-_DENIED_PREFIXES = (
-    "prop_line_",
-    "prop_over_odds_",
-    "prop_under_odds_",
-    "prop_milestone_odds_",
-    "opening_",
-    "closing_",
-    "team_implied_",
-    "opp_implied_",
-    "line_",
-    "implied_",
-    "vig_",
-    "y_",
-)
 _MARKETS = tuple(SUM_MARKETS) + tuple(BINARY_MARKETS)
 _REQUIRED_COLUMNS = (
     "league",
@@ -234,103 +212,20 @@ def line_class_for(game_date: date) -> str:
 
 
 def line_free_feature_names() -> tuple[str, ...]:
-    """Return the only columns the multi-season model may fit.
+    """Return the shared line-free columns.
 
-    This is the existing injury-arm list: home flag, schedule counts,
-    last-5 and last-10 means, absence shares, official injury counts, and
-    ``player_injury_p_out``. Opening game odds and ``prop_line_<market>``
-    are not in the list.
+    This is :func:`app.ml.line_free.line_free_feature_names`. It is not a
+    second list. Opening game odds and ``prop_line_<market>`` are not in it.
     """
-    return injury_feature_names()
-
-
-def _denied_exact() -> frozenset[str]:
-    """Case-folded names that are a line, a price, a final score, or a label.
-
-    ``home_score`` is the final score of the current game. It is not a
-    lagged box-score stat. The lagged stats are the last-5 and last-10
-    means. ``home_score`` stays denied.
-    """
-    names: set[str] = {name.casefold() for name in ODDS_COLUMNS}
-    names.update(name.casefold() for name in LINE_COLUMNS)
-    names.update(name.casefold() for name in prop_line_column_names())
-    names.update(name.casefold() for name in POST_TIP_COLUMNS)
-    names.update(name.casefold() for name in label_column_names())
-    for market in CATALOG_MARKETS:
-        names.add(f"prop_over_odds_{market}")
-        names.add(f"prop_under_odds_{market}")
-        names.add(f"prop_milestone_odds_{market}")
-    names.update(
-        {
-            "missing_line",
-            "line_missing",
-            "implied_prob",
-            "implied_probability",
-            "implied_total",
-            "no_vig_prob",
-            "line_movement",
-            "vig",
-            "spread",
-            "total",
-            "price",
-            "line",
-            "home_score",
-            "opening_total",
-            "game_odds_snapshots",
-            "player_prop_snapshots",
-        }
-    )
-    return frozenset(names)
-
-
-def is_denied_feature(name: str) -> bool:
-    """Return whether ``name`` is a line, a price, or another blocked input.
-
-    The check is the case-folded union of this branch's deny list and the
-    other line-free deny list. A name is denied when it matches an exact
-    name, starts with a blocked prefix, or contains ``odds``, ``moneyline``,
-    or ``vig``. ``Opening_Total``, ``closing_spread``, and ``Price`` are
-    denied.
-
-    Args:
-        name: One requested feature column.
-
-    Returns:
-        True when the column must not enter the matrix.
-    """
-    folded = name.casefold()
-    if folded in _denied_exact() or folded.startswith(_DENIED_PREFIXES):
-        return True
-    return "odds" in folded or "moneyline" in folded or "vig" in folded
+    return _shared_line_free_feature_names()
 
 
 def blocked_feature_names(names: Sequence[str]) -> tuple[str, ...]:
-    """Return the prop, odds, line, or label names inside ``names``."""
-    return tuple(name for name in names if is_denied_feature(name))
+    """Return names :func:`app.ml.line_free.is_denied_feature` rejects.
 
-
-def assert_line_free_features(names: Sequence[str]) -> None:
-    """Raise unless every name is on the box-score and injury list.
-
-    A prop, odds, or line name fails first. Any other name that the
-    allow-list does not contain fails next, including a column added to
-    the frame by mistake.
-
-    Raises:
-        MultiseasonError: a name is blocked, or it is not a line-free feature.
+    This function has no deny list of its own.
     """
-    leaked = blocked_feature_names(names)
-    if leaked:
-        raise MultiseasonError(
-            "line-free features include a blocked column: " + ", ".join(leaked)
-        )
-    allowed = set(line_free_feature_names())
-    extra = [name for name in names if name not in allowed]
-    if extra:
-        raise MultiseasonError(
-            "line-free features are box-score and injury columns only. Rejected: "
-            + ", ".join(extra)
-        )
+    return tuple(name for name in names if is_denied_feature(name))
 
 
 def line_free_matrix(
@@ -350,7 +245,7 @@ def line_free_matrix(
         The float array and the column names in that order.
 
     Raises:
-        MultiseasonError: ``names`` is not a line-free list.
+        LineFreeError: ``names`` is not the shared line-free list.
     """
     chosen = tuple(line_free_feature_names() if names is None else names)
     assert_line_free_features(chosen)
@@ -395,8 +290,10 @@ def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str
     A row counts for a sum market only when ``actual``, ``predicted``, and
     ``naive_last10`` are all present. The two means use that same set of
     rows. A missing last-10 is left out of both means. It is not filled
-    with zero. Binary markets are omitted. This function does not compute
-    a hit rate, a return, or an interval.
+    with zero. Binary markets are omitted. A paired row must set
+    ``last10_pregame`` to true. :func:`prediction_records` sets that flag
+    because ``naive_last10`` comes from the prior-window columns. A row
+    that does not say so raises. That is the unshifted last-10.
 
     Args:
         records: Prediction records from :func:`prediction_records`.
@@ -429,6 +326,10 @@ def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str
             predicted = _json_number(row["predicted"])
             naive = _json_number(row["naive_last10"])
             assert actual is not None and predicted is not None and naive is not None
+            if row.get("last10_pregame") is not True:
+                raise MultiseasonError(
+                    "the last-10 mean must be the shifted pre-game window"
+                )
             model_error += abs(actual - predicted)
             naive_error += abs(actual - naive)
         count = len(paired)
@@ -461,6 +362,127 @@ def _pick_group(record: Mapping[str, object]) -> str:
     return line_class_for(_as_date(raw_date))
 
 
+def _plain_score(value: object) -> object:
+    """Return JSON-safe numbers. A missing or infinite value becomes None."""
+    if isinstance(value, dict):
+        return {str(key): _plain_score(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_score(item) for item in value]
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        number = float(value)
+        if math.isnan(number) or math.isinf(number):
+            return None
+        return number
+    return value
+
+
+def _player_game_count(rows: Sequence[Mapping[str, object]]) -> int:
+    """Count player-games once. Twelve markets do not multiply the count."""
+    keys = {
+        (row.get("bdl_game_id"), row.get("bdl_player_id"), row.get("date"))
+        for row in rows
+    }
+    return len(keys)
+
+
+def _edge_frame(rows: Sequence[Mapping[str, object]]) -> pd.DataFrame:
+    """Build the columns :func:`evaluate_edge_picks` requires.
+
+    ``line`` is ``evaluation_line``. Prices are copied for the bet score.
+    Neither column is a training feature.
+    """
+    return pd.DataFrame(
+        {
+            "game_date": [row.get("date") or row.get("game_date") for row in rows],
+            "prediction": [row.get("predicted", row.get("prediction")) for row in rows],
+            "line": [row.get("evaluation_line", row.get("line")) for row in rows],
+            "actual": [row.get("actual") for row in rows],
+            "over_price": [row.get("over_price", row.get("over_odds")) for row in rows],
+            "under_price": [row.get("under_price", row.get("under_odds")) for row in rows],
+        }
+    )
+
+
+def _score_one_group(
+    rows: Sequence[Mapping[str, object]],
+    margins: dict[str, float],
+    *,
+    learn_margin: bool,
+) -> dict[str, object]:
+    """Score one line-class group, one sum market at a time."""
+    if not rows:
+        return {"status": "empty", "scorer": PICK_SCORER, "row_count": 0, "markets": {}}
+    by_market: dict[str, list[Mapping[str, object]]] = {}
+    for row in rows:
+        market = str(row.get("market", ""))
+        if market in SUM_MARKETS:
+            by_market.setdefault(market, []).append(row)
+    markets: dict[str, object] = {}
+    for market, market_rows in by_market.items():
+        frame = _edge_frame(market_rows)
+        if learn_margin:
+            mask = [str(row.get("fold")) == "validation" for row in market_rows]
+            if any(mask):
+                scored = evaluate_edge_picks(
+                    frame,
+                    train_mask=mask,
+                    market=market,
+                    seed=SEED,
+                )
+            else:
+                scored = evaluate_edge_picks(
+                    frame,
+                    margin=margins.get(market, 0.0),
+                    market=market,
+                    seed=SEED,
+                )
+            margins[market] = float(scored["margin"])
+        else:
+            scored = evaluate_edge_picks(
+                frame,
+                margin=margins.get(market, 0.0),
+                market=market,
+                seed=SEED,
+            )
+        markets[market] = _plain_score(scored)
+    return {
+        "scorer": PICK_SCORER,
+        "row_count": _player_game_count(rows),
+        "markets": markets,
+    }
+
+
+def _score_groups_with_edge(
+    buckets: dict[str, list[Mapping[str, object]]],
+) -> dict[str, object]:
+    """Choose the margin on placeholder validation rows, then score the other groups."""
+    margins: dict[str, float] = {}
+    scored = {
+        name: _score_one_group(
+            buckets[name],
+            margins,
+            learn_margin=name == LINE_CLASS_PLACEHOLDER,
+        )
+        for name in (
+            LINE_CLASS_PLACEHOLDER,
+            LINE_CLASS_REAL_OPENER,
+            LINE_CLASS_PLAYOFF_OPENER,
+        )
+    }
+    return {
+        "scorer": PICK_SCORER,
+        "groups": {
+            LINE_CLASS_REAL_OPENER: scored[LINE_CLASS_REAL_OPENER],
+            LINE_CLASS_PLACEHOLDER: scored[LINE_CLASS_PLACEHOLDER],
+            LINE_CLASS_PLAYOFF_OPENER: scored[LINE_CLASS_PLAYOFF_OPENER],
+        },
+    }
+
+
 def attach_pick_scores(
     records: Sequence[Mapping[str, object]],
     evaluator: Callable[[Sequence[Mapping[str, object]]], Mapping[str, object]] | None = None,
@@ -469,15 +491,16 @@ def attach_pick_scores(
 
     Real regular-season openers (2026-01-27 through 2026-03-22) and
     placeholder stamps are never passed to the evaluator in one call, and
-    their results stay in separate groups. The default evaluator is not on
-    this branch. Each group then says pending and has no hit rate, ROI, or
-    interval. Pass the SPO-164 function after that branch merges. This
-    function does not import it.
+    their results stay in separate groups. The default evaluator is
+    :func:`app.ml.edge_picks.evaluate_edge_picks`. The margin is chosen on
+    the placeholder group's validation rows, then reused for the real
+    openers. The line is read only here, as ``evaluation_line``. It is not
+    a training column.
 
     Args:
         records: One record per player-game and market.
-        evaluator: Callable that scores one group. ``None`` leaves every
-            group pending. An empty group is not passed to the callable.
+        evaluator: Callable that scores one group. ``None`` uses the edge
+            scorer. An empty group is not passed to a custom callable.
 
     Returns:
         A mapping with one result per line class. There is no number that
@@ -490,26 +513,13 @@ def attach_pick_scores(
     }
     for record in records:
         buckets[_pick_group(record)].append(record)
-    groups: dict[str, object] = {}
     if evaluator is None:
-        for name, rows in buckets.items():
-            groups[name] = {
-                "status": "pending",
-                "scorer": PICK_SCORER,
-                "reason": PICK_SCORER_PENDING["reason"],
-                "row_count": len(rows),
-            }
-        pending = dict(PICK_SCORER_PENDING)
-        pending["reason"] = (
-            str(PICK_SCORER_PENDING["reason"])
-            + " Real openers and placeholder lines stay in separate groups."
-        )
-        pending["groups"] = groups
-        return pending
+        return _score_groups_with_edge(buckets)
+    groups: dict[str, object] = {}
     for name, rows in buckets.items():
         if not rows:
             groups[name] = {
-                "status": "pending",
+                "status": "empty",
                 "scorer": PICK_SCORER,
                 "row_count": 0,
             }
@@ -591,6 +601,16 @@ def split_multiseason(frame: pd.DataFrame, *, league: str = "nba") -> Multiseaso
     work["_season"] = seasons
     work["_date"] = dates
     _assert_unique_player_games(work)
+    for day, season_type in zip(
+        work["_date"].tolist(),
+        work["season_type"].astype(str).tolist(),
+        strict=True,
+    ):
+        if COVID_FINALS_START <= day <= COVID_FINALS_END and season_type == HEADLINE_SEASON_TYPE:
+            raise MultiseasonError(
+                f"{day.isoformat()} is outside the 2020-21 regular-season window. "
+                "July 2021 is the Finals. A regular_season label on that date is rejected."
+            )
 
     before_window = work["_season"] < MULTISEASON_LINE_FREE_START
     ignored = work.loc[before_window]
@@ -672,6 +692,8 @@ def prediction_records(
         for market in _MARKETS:
             line_column = f"prop_line_{market}"
             naive = naive_projection(row, market) if market in NAIVE_COMPONENTS else None
+            over_price = row.get(prop_over_odds_column(market), row.get("over_odds"))
+            under_price = row.get(prop_under_odds_column(market), row.get("under_odds"))
             records.append(
                 {
                     "league": str(row["league"]),
@@ -686,7 +708,10 @@ def prediction_records(
                     "predicted": _json_number(predicted_by_market[market][index]),
                     "actual": _json_number(row.get(f"y_{market}")),
                     "naive_last10": _json_number(naive),
+                    "last10_pregame": True,
                     "evaluation_line": _json_number(row.get(line_column)),
+                    "over_price": _json_number(over_price),
+                    "under_price": _json_number(under_price),
                     "line_class": line_class_for(day),
                     "line_is_feature": False,
                 }
@@ -830,7 +855,8 @@ def run_multiseason(
     a second call, and only when the validation gate does not fail.
     Hyperparameters are the locked family. They are not searched on
     2024-25. Any margin chosen there is chosen on placeholder lines.
-    Pick scores stay pending, in separate line-class groups.
+    Pick scores use the edge scorer, in separate line-class groups.
+    The margin is chosen on placeholder validation rows.
 
     Args:
         frame: A dataset export, or the same columns in a data frame.
@@ -844,8 +870,9 @@ def run_multiseason(
         the last-10 mean and the injury coverage of the folded rows.
 
     Raises:
-        MultiseasonError: the span, the split, or the feature list is illegal,
-            or validation or test has no rows.
+        MultiseasonError: the span or the split is illegal, the last-10
+            mean is not marked pre-game, or validation or test has no rows.
+        LineFreeError: the feature list is not line-free.
     """
     assert_frame_season_span(frame)
     names = line_free_feature_names()
@@ -893,7 +920,7 @@ def run_multiseason(
         "pick_scores": attach_pick_scores(records),
         "prediction_count": len(records),
         "hyperparameters_searched": False,
-        "pick_metrics_computed": False,
+        "pick_metrics_computed": True,
     }
     return {"predictions": records, "provenance": provenance}
 

@@ -6,7 +6,7 @@ The trainer reads an export. It does not open a database. The risks below are ab
 
 BDL season 2026 is the 2026-27 season. Games on or after 2026-10-01 belong to that season. `split_multiseason` raises when either signal is present. The row is not dropped into an unused bucket, and it is not trained or scored.
 
-`assert_multiseason_line_free_span` raises when an export span is anything other than 2020 through 2025. `export_dataset` does not call that function. The existing injury-clock tests still assemble one 2026 row. The multi-season trainer calls the span check before it builds a fold, and the split raises again if a 2026-27 row is already in the file.
+`assert_multiseason_line_free_span` raises when an export span is anything other than 2020 through 2025. The trainer does not call that function. It calls `assert_frame_season_span` on the seasons present in the frame. `export_dataset` calls neither function. The existing injury-clock tests still assemble one 2026 row. The split raises again if a 2026-27 row is already in the file.
 
 ## The line is not a feature
 
@@ -18,7 +18,7 @@ T is still tip minus 3 hours, from the export. Same-day and later games stay out
 
 ## Time order
 
-Train is seasons 2020 through 2023. Validation is 2024. The test is 2025. A date has to fall inside the Oct-Jun season named by the season integer. October through December use that calendar year. January through June use the previous October. July, August, and September raise.
+Train is seasons 2020 through 2023. Validation is 2024. The test is 2025. A season integer before 2020 is ignored before the date map. From 2020 on, a date has to fall inside the season named by the season integer. October through December use that calendar year. January through June use the previous October. 2021-07-01 through 2021-07-31 belong to 2020-21, so a Finals row can be dropped as a playoff. A `regular_season` label on those July dates is rejected. That window is not the regular season. August, September, and any other July still raise.
 
 For each fold, the latest training date is strictly before the earliest score date. The test fold trains on 2020-21 through 2023-24 only. It does not add 2024-25, so the season used to choose settings is not also inside the test fit.
 

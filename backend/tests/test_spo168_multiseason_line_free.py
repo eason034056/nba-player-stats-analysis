@@ -29,6 +29,8 @@ from app.ml.build_dataset import (
 from app.ml.baseline import NAIVE_COMPONENTS
 from app.ml.features import features_for_target
 from app.ml.labels import CATALOG_MARKETS
+from app.ml.line_free import LineFreeError
+from app.ml.line_free import is_denied_feature as shared_is_denied_feature
 from app.ml.load import GameRecord, StatRecord
 from app.ml.multiseason import (
     TEST_SEASON,
@@ -209,20 +211,20 @@ def test_prop_and_odds_values_do_not_enter_the_matrix() -> None:
     for poison in (999.0, 22.5, 7.5, -110.0, 0.62):
         assert poison not in finite
     blocked = line_free_feature_names() + ("prop_line_player_points",)
-    with pytest.raises(MultiseasonError, match="prop_line_player_points"):
+    with pytest.raises(LineFreeError, match="prop_line_player_points"):
         line_free_matrix(frame, names=blocked)
-    with pytest.raises(MultiseasonError, match="opening_total"):
+    with pytest.raises(LineFreeError, match="opening_total"):
         line_free_matrix(frame, names=("is_home", "opening_total"))
-    with pytest.raises(MultiseasonError, match="home_score"):
+    with pytest.raises(LineFreeError, match="home_score"):
         line_free_matrix(frame, names=("is_home", "home_score"))
 
 
 def test_mae_vs_last10_uses_the_paired_rows_only() -> None:
     records = [
-        {"market": "player_points", "actual": 12, "predicted": 11, "naive_last10": 10},
-        {"market": "player_points", "actual": 8, "predicted": 11, "naive_last10": 9},
+        {"market": "player_points", "actual": 12, "predicted": 11, "naive_last10": 10, "last10_pregame": True},
+        {"market": "player_points", "actual": 8, "predicted": 11, "naive_last10": 9, "last10_pregame": True},
         {"market": "player_points", "actual": 5, "predicted": 11, "naive_last10": None},
-        {"market": "player_rebounds", "actual": 4, "predicted": 4, "naive_last10": 6},
+        {"market": "player_rebounds", "actual": 4, "predicted": 4, "naive_last10": 6, "last10_pregame": True},
         {"market": "player_double_double", "actual": 1, "predicted": 0.5, "naive_last10": 0.2},
     ]
     scored = mae_vs_last10(records)
@@ -249,21 +251,49 @@ def test_injury_coverage_is_the_share_of_rows_with_a_value() -> None:
     assert coverage[1]["share"] == 0.0
 
 
-def test_default_pick_call_site_does_not_score() -> None:
-    pending = attach_pick_scores(
+def test_default_pick_call_site_scores_groups_apart() -> None:
+    scored_default = attach_pick_scores(
         [
-            {"market": "player_points", "line_class": "real_opener"},
-            {"market": "player_points", "line_class": "placeholder_first_seen_by_t"},
+            {
+                "market": "player_points",
+                "line_class": "placeholder_first_seen_by_t",
+                "fold": "validation",
+                "date": "2024-10-22",
+                "bdl_game_id": 5,
+                "bdl_player_id": 7,
+                "predicted": 10,
+                "evaluation_line": 12,
+                "actual": 14,
+                "over_price": -110,
+                "under_price": -110,
+            },
+            {
+                "market": "player_points",
+                "line_class": "real_opener",
+                "fold": "test",
+                "date": "2026-02-01",
+                "bdl_game_id": 8,
+                "bdl_player_id": 7,
+                "predicted": 10,
+                "evaluation_line": 9,
+                "actual": 11,
+                "over_price": -110,
+                "under_price": -110,
+            },
         ]
     )
-    assert pending["status"] == "pending"
-    assert "hit_rate" not in pending
-    assert "roi" not in pending
-    assert "interval" not in pending
-    groups = pending["groups"]
+    assert scored_default["scorer"] == "spo164_edge_vs_line"
+    groups = scored_default["groups"]
     assert isinstance(groups, dict)
     assert groups["real_opener"]["row_count"] == 1
     assert groups["placeholder_first_seen_by_t"]["row_count"] == 1
+    assert "hit_rate" not in scored_default
+    assert "roi" not in scored_default
+    real_points = groups["real_opener"]["markets"]["player_points"]
+    placeholder_points = groups["placeholder_first_seen_by_t"]["markets"]["player_points"]
+    assert real_points["margin"] == placeholder_points["margin"]
+    assert placeholder_points["test_rows"] == 0
+    assert real_points["test_rows"] == 1
 
     seen: list[list[str]] = []
 
@@ -308,10 +338,12 @@ def test_trainer_writes_predictions_mae_and_redacted_provenance(tmp_path: Path) 
     assert provenance["ran_against_database"] is False
     assert provenance["real_data"] == "PENDING"
     assert provenance["hyperparameters_searched"] is False
-    assert provenance["pick_metrics_computed"] is False
-    assert provenance["pick_scores"]["status"] == "pending"
-    assert "hit_rate" not in text
-    assert "roi" not in text
+    assert provenance["pick_metrics_computed"] is True
+    assert provenance["pick_scores"]["scorer"] == "spo164_edge_vs_line"
+    assert "hit_rate" not in provenance["features"]
+    groups = provenance["pick_scores"]["groups"]
+    assert groups["real_opener"]["row_count"] == 1
+    assert groups["placeholder_first_seen_by_t"]["row_count"] == 3
     for name in provenance["features"]:
         assert not str(name).startswith("prop_line_")
         assert not str(name).startswith("opening_")
@@ -437,6 +469,13 @@ def test_july_2021_finals_are_playoffs_and_july_2022_still_raises() -> None:
     with pytest.raises(MultiseasonError, match="outside an Oct-Jun"):
         split_multiseason(pd.DataFrame(later))
 
+    labeled_regular = _legal_rows()
+    labeled_regular.append(
+        _row(season=2020, date="2021-07-20", bdl_game_id=71, season_type="regular_season")
+    )
+    with pytest.raises(MultiseasonError, match="regular-season window"):
+        split_multiseason(pd.DataFrame(labeled_regular))
+
 
 def test_pre_2020_bubble_dates_are_ignored_before_the_calendar() -> None:
     """A 2019 row dated 2020-08 or 2020-10 is ignored, not mapped and not fatal."""
@@ -478,7 +517,24 @@ def test_union_deny_list_blocks_each_odds_like_name() -> None:
         "opp_implied_moneyline",
         "vig",
         "VIG",
-        "vigorish",
+        "ClosingLine",
+        "CLOSINGLINE",
+        "Closingline",
+        "ClosingMinutes",
+        "ClosingTotal",
+        "closingSpread",
+        "openingSpread",
+        "n_books",
+        "books",
+        "book",
+        "book_count",
+        "over_price",
+        "consensus",
+        "consensus_line",
+        "alt_line",
+        "prop_foo",
+        "some_price",
+        "american_price",
         "spread",
         "total",
         "implied_total",
@@ -497,11 +553,12 @@ def test_union_deny_list_blocks_each_odds_like_name() -> None:
         "player_points_odds",
         "home_score",
     )
+    assert is_denied_feature is shared_is_denied_feature
     for name in names:
-        assert is_denied_feature(name) is True
-        assert name in blocked_feature_names((name,))
-        with pytest.raises(MultiseasonError, match="blocked column"):
-            assert_line_free_features((name,))
+        assert is_denied_feature(name) is shared_is_denied_feature(name) is True
+        with pytest.raises(LineFreeError, match="not line-free"):
+            line_free_matrix(pd.DataFrame(_legal_rows()), names=("is_home", name))
+    assert is_denied_feature("vigorous") is shared_is_denied_feature("vigorous") is False
     assert blocked_feature_names(line_free_feature_names()) == ()
 
 
@@ -581,8 +638,20 @@ def test_mae_vs_last10_uses_a_window_that_excludes_the_current_game() -> None:
                 "actual": 30,
                 "predicted": 10,
                 "naive_last10": built["pts_last_10"],
+                "last10_pregame": True,
             }
         ]
     )
     assert scored["player_points"]["naive_last10_mae"] == 20.0
     assert scored["player_points"]["row_count"] == 1
+    with pytest.raises(MultiseasonError, match="shifted pre-game"):
+        mae_vs_last10(
+            [
+                {
+                    "market": "player_points",
+                    "actual": 14,
+                    "predicted": 10,
+                    "naive_last10": 14,
+                }
+            ]
+        )

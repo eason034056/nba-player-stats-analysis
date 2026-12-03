@@ -48,7 +48,7 @@ Injury columns for 2020-21 through 2023-24 wait on the backfill and the player-i
 
 ## Tests
 
-From `backend/`, `DATABASE_URL=""`. No database was opened.
+From `backend/`. A command that needs the history database uses `ML_DATABASE_URL=postgresql://<user>@localhost:<port>/<db>`. No database was opened for these checks.
 
 `python3 -m pytest tests/test_spo168_multiseason_line_free.py tests/test_spo158_ml_baseline.py tests/test_spo162_retrain_two_seasons.py tests/test_spo138l_ml_absence.py::test_null_tip_t_is_the_midnight_used_for_the_injury_read -q`
 
@@ -91,7 +91,7 @@ One new commit on the same branch. No rebase and no force-push.
 - `split_multiseason` takes `league="nba"` and raises on any other league or a missing league value.
 - `run_multiseason` calls `assert_frame_season_span` on the seasons in the frame. It scores validation, runs `validation_stop_gate`, and scores the test only when that gate does not fail. The gate fails when every comparable sum market is strictly worse than the last-10 mean. The legal fixture ties on most markets, so it still scores the test.
 - `attach_pick_scores` returns one result per line class. Real openers and placeholder stamps are never passed to the evaluator together.
-- Commands that need a database use `ML_DATABASE_URL=postgresql://<user>@<host>:<port>/<db>`. The no-database CLI test still sets `DATABASE_URL=""` so a stray env file cannot open a remote host. That empty value is not a connection string.
+- Commands that need a database use `ML_DATABASE_URL=postgresql://<user>@localhost:<port>/<db>`. The no-database CLI test does not open a database.
 
 QA tests edited, and why:
 
@@ -103,7 +103,7 @@ QA tests edited, and why:
 
 ### Tests this round
 
-From `backend/`, with `DATABASE_URL=""`.
+From `backend/`. A command that needs the history database uses `ML_DATABASE_URL=postgresql://<user>@localhost:<port>/<db>`.
 
 - `tests/test_spo168_qa_review.py`: 44 passed.
 - `tests/test_spo168_multiseason_line_free.py`: 19 passed.
