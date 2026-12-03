@@ -133,6 +133,9 @@ from app.ml.prop_lines import (
     PropSnapshot,
     prop_line_column_names,
     prop_line_feature_values,
+    prop_over_odds_column,
+    prop_price_column_names,
+    prop_price_feature_values,
 )
 from app.ml.sources import absence_source_names, feature_source_names
 
@@ -188,16 +191,32 @@ PROP_LINE_RULE = (
 )
 
 
-def output_columns(include_prop_lines: bool = False) -> tuple[str, ...]:
+def output_columns(
+    include_prop_lines: bool = False,
+    *,
+    include_prop_prices: bool = False,
+) -> tuple[str, ...]:
     """Return the Parquet columns for this export.
 
     The default is :data:`OUTPUT_COLUMNS`. ``include_prop_lines`` appends
-    ``prop_line_<market>`` after the labels. It does not reorder the
-    default columns.
+    ``prop_line_<market>`` after the labels. ``include_prop_prices`` appends
+    the two American prices after those lines. Neither flag reorders the
+    default columns. Prices require lines.
+
+    Raises:
+        DatasetError: prices are requested while lines are off.
     """
+    if include_prop_prices and not include_prop_lines:
+        raise DatasetError(
+            "include_prop_prices requires include_prop_lines. "
+            "The default export does not change columns."
+        )
     if not include_prop_lines:
         return OUTPUT_COLUMNS
-    return OUTPUT_COLUMNS + prop_line_column_names()
+    columns = OUTPUT_COLUMNS + prop_line_column_names()
+    if include_prop_prices:
+        columns = columns + prop_price_column_names()
+    return columns
 
 
 class DatasetError(ValueError):
@@ -324,6 +343,16 @@ def build_parser() -> argparse.ArgumentParser:
             "does not change. A snapshot counts when snapshot_at <= T, the same "
             "rule as game odds. Exactly T is in. A later snapshot is out. "
             "--admit-placeholder-openers does not admit prop rows."
+        ),
+    )
+    parser.add_argument(
+        "--include-prop-prices",
+        action="store_true",
+        help=(
+            "With --include-prop-lines, add prop_over_odds_<market> and "
+            "prop_under_odds_<market>. Default: off, and the column list "
+            "does not change. Prices use snapshot_at <= T, the same rule "
+            "as the line. Exactly T is in. A later snapshot is out."
         ),
     )
     parser.add_argument(
@@ -720,6 +749,7 @@ def assemble_dataset(
     include_prop_lines: bool = False,
     prop_snapshots: Sequence[PropSnapshot] = (),
     exclude_props_at_t: bool = False,
+    include_prop_prices: bool = False,
 ) -> Dataset:
     """Build dataset rows from already loaded records.
 
@@ -777,6 +807,10 @@ def assemble_dataset(
             false, including when the list is non-empty.
         exclude_props_at_t: Default false. True drops snapshots whose
             instant equals T. Requires ``include_prop_lines``.
+        include_prop_prices: Default false. True adds the American over
+            and under prices from the same ``snapshot_at <= T`` books as
+            the line. Requires ``include_prop_lines``. Off leaves the
+            default columns unchanged.
 
     Returns:
         Kept rows and the metadata dict.
@@ -794,6 +828,11 @@ def assemble_dataset(
             "exclude_props_at_t requires include_prop_lines. "
             "The default export does not read prop snapshots."
         )
+    if include_prop_prices and not include_prop_lines:
+        raise DatasetError(
+            "include_prop_prices requires include_prop_lines. "
+            "The default export does not change columns."
+        )
     era_before = (
         DEFAULT_PLACEHOLDER_ERA_BEFORE
         if placeholder_era_before is None
@@ -804,7 +843,10 @@ def assemble_dataset(
     by_label = _index_actuals(actuals, league)
     by_odds = _group_odds(odds, league)
     by_prop = _group_props(prop_snapshots) if include_prop_lines else {}
-    active_columns = output_columns(include_prop_lines)
+    active_columns = output_columns(
+        include_prop_lines,
+        include_prop_prices=include_prop_prices,
+    )
     active_set = set(active_columns)
     reader = _AbsenceReader(
         stats,
@@ -862,9 +904,10 @@ def assemble_dataset(
                 continue
             row.update(labels)
             if include_prop_lines:
+                prop_rows = by_prop.get((target.league, target.bdl_game_id, target.bdl_player_id), ())
                 row.update(
                     prop_line_feature_values(
-                        by_prop.get((target.league, target.bdl_game_id, target.bdl_player_id), ()),
+                        prop_rows,
                         league=target.league,
                         bdl_game_id=target.bdl_game_id,
                         bdl_player_id=target.bdl_player_id,
@@ -872,6 +915,17 @@ def assemble_dataset(
                         exclude_exact_t=exclude_props_at_t,
                     )
                 )
+                if include_prop_prices:
+                    row.update(
+                        prop_price_feature_values(
+                            prop_rows,
+                            league=target.league,
+                            bdl_game_id=target.bdl_game_id,
+                            bdl_player_id=target.bdl_player_id,
+                            as_of=instant.as_of,
+                            exclude_exact_t=exclude_props_at_t,
+                        )
+                    )
             extra = [name for name in row if name not in active_set]
             missing = [name for name in active_columns if name not in row]
             if extra or missing:
@@ -947,7 +1001,9 @@ def assemble_dataset(
             era_source=placeholder_era_source,
         ),
         "include_prop_lines": include_prop_lines,
+        "include_prop_prices": include_prop_prices,
         "exclude_props_at_t": exclude_props_at_t,
+        "prop_price_features": list(prop_price_column_names()) if include_prop_prices else [],
         "prop_line_features": list(prop_line_column_names()) if include_prop_lines else [],
         "prop_line_rule": PROP_LINE_RULE,
         "prop_line_non_null_rows": _prop_line_non_null_rows(kept) if include_prop_lines else 0,
@@ -983,12 +1039,18 @@ def frame_from_rows(rows: Sequence[Mapping[str, object]]) -> object:
     """
     import pandas as pd
 
-    include_prop_lines = bool(rows) and prop_line_column_names()[0] in rows[0]
-    columns = output_columns(include_prop_lines)
+    price_name = prop_over_odds_column("player_points")
+    include_prop_prices = bool(rows) and price_name in rows[0]
+    include_prop_lines = bool(rows) and (
+        prop_line_column_names()[0] in rows[0] or include_prop_prices
+    )
+    columns = output_columns(include_prop_lines, include_prop_prices=include_prop_prices)
     frame = pd.DataFrame(list(rows), columns=list(columns))
     for name in INT_COLUMNS:
         frame[name] = pd.to_numeric(frame[name], errors="coerce").astype("Int64")
     float_columns = FLOAT_COLUMNS + (prop_line_column_names() if include_prop_lines else ())
+    if include_prop_prices:
+        float_columns = float_columns + prop_price_column_names()
     for name in float_columns:
         frame[name] = pd.to_numeric(frame[name], errors="coerce").astype("Float64")
     for name in NULLABLE_BOOL_COLUMNS:
@@ -1033,6 +1095,7 @@ async def export_dataset(
     placeholder_era_source: str = "documented_default",
     include_prop_lines: bool = False,
     exclude_props_at_t: bool = False,
+    include_prop_prices: bool = False,
 ) -> dict[str, object]:
     """Load one window and write Parquet plus metadata.
 
@@ -1041,10 +1104,16 @@ async def export_dataset(
     stand-in export. It does not change the output column names.
     ``include_prop_lines`` defaults to false and does not query prop snapshots.
     ``exclude_props_at_t`` defaults to false and only applies when prop lines
-    are included.
+    are included. ``include_prop_prices`` defaults to false, requires lines,
+    and adds the posted over and under prices from the same clock.
     """
     from app.ml.prop_lines import load_prop_line_snapshots
 
+    if include_prop_prices and not include_prop_lines:
+        raise DatasetError(
+            "include_prop_prices requires include_prop_lines. "
+            "The default export does not change columns."
+        )
     dsn = dsn_from_env(dsn_env)
     conn = await connect_readonly(dsn)
     try:
@@ -1062,6 +1131,7 @@ async def export_dataset(
                     league=league,
                     seasons=loaded_seasons,
                     include_prop_lines=True,
+                    include_prop_prices=include_prop_prices,
                 )
             )
         coverage, relation_note = await injury_coverage_status(conn)
@@ -1097,6 +1167,7 @@ async def export_dataset(
         include_prop_lines=include_prop_lines,
         prop_snapshots=prop_snapshots,
         exclude_props_at_t=exclude_props_at_t,
+        include_prop_prices=include_prop_prices,
     )
     write_outputs(dataset, out)
     logger.info("wrote %s rows", dataset.metadata["row_count"])
@@ -1124,6 +1195,7 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 include_prop_lines=args.include_prop_lines,
                 exclude_props_at_t=args.exclude_props_at_t,
+                include_prop_prices=args.include_prop_prices,
             )
         )
     except (LoadError, DatasetError, OSError, ValueError) as exc:

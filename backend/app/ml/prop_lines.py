@@ -38,6 +38,20 @@ WHERE p.league = $1
 ORDER BY p.bdl_game_id, p.bdl_player_id, p.market, p.book_key, p.snapshot_at
 """
 
+# Same rows as PROP_SNAPSHOT_SQL, plus the posted prices. Used only when
+# --include-prop-prices is on. T is still applied in Python.
+PROP_SNAPSHOT_PRICE_SQL = """
+SELECT p.league, p.bdl_game_id, p.bdl_player_id, p.book_key, p.market,
+       p.snapshot_kind, p.snapshot_at, p.line,
+       p.over_odds, p.under_odds, p.milestone_odds
+FROM player_prop_snapshots p
+JOIN games g ON g.league = p.league AND g.bdl_game_id = p.bdl_game_id
+WHERE p.league = $1
+  AND g.season = $2
+  AND p.snapshot_at IS NOT NULL
+ORDER BY p.bdl_game_id, p.bdl_player_id, p.market, p.book_key, p.snapshot_at
+"""
+
 
 class PropLineError(ValueError):
     """A prop line cannot be used as a feature."""
@@ -59,6 +73,9 @@ class PropSnapshot:
     snapshot_kind: str
     snapshot_at: datetime | None
     line: float
+    over_odds: int | None = None
+    under_odds: int | None = None
+    milestone_odds: int | None = None
 
 
 def prop_line_column(market: str) -> str:
@@ -71,6 +88,33 @@ def prop_line_column(market: str) -> str:
 def prop_line_column_names() -> tuple[str, ...]:
     """Feature columns added when ``--include-prop-lines`` is on, in catalog order."""
     return tuple(prop_line_column(market) for market in CATALOG_MARKETS)
+
+
+def prop_over_odds_column(market: str) -> str:
+    """American over price for one catalog market. Not a model feature."""
+    if market not in CATALOG_MARKETS:
+        raise PropLineError(f"{market} is not a catalog market")
+    return f"prop_over_odds_{market}"
+
+
+def prop_under_odds_column(market: str) -> str:
+    """American under price for one catalog market. Not a model feature."""
+    if market not in CATALOG_MARKETS:
+        raise PropLineError(f"{market} is not a catalog market")
+    return f"prop_under_odds_{market}"
+
+
+def prop_price_column_names() -> tuple[str, ...]:
+    """Price columns added when ``--include-prop-prices`` is on.
+
+    Over then under, in catalog order, after the line columns. These are
+    for scoring a bet. They are not features.
+    """
+    names: list[str] = []
+    for market in CATALOG_MARKETS:
+        names.append(prop_over_odds_column(market))
+        names.append(prop_under_odds_column(market))
+    return tuple(names)
 
 
 def assert_prop_lines_opt_in(include_prop_lines: bool) -> None:
@@ -129,6 +173,38 @@ def _rank(row: PropSnapshot) -> tuple[datetime, int, float]:
     return (row.snapshot_at, KIND_RANK[row.snapshot_kind], row.line)
 
 
+def _best_visible_books(
+    rows: Sequence[PropSnapshot],
+    *,
+    league: str,
+    bdl_game_id: int,
+    bdl_player_id: int,
+    market: str,
+    as_of: datetime,
+    exclude_exact_t: bool = False,
+) -> dict[str, PropSnapshot]:
+    """Keep the latest visible snapshot per book for one market.
+
+    The line and the prices both use this set, so a price cannot come from
+    a book that did not supply the line, and a snapshot after T is out of
+    both.
+    """
+    best: dict[str, PropSnapshot] = {}
+    for row in rows:
+        if row.league != league or row.bdl_game_id != bdl_game_id or row.bdl_player_id != bdl_player_id:
+            continue
+        if row.market != market:
+            continue
+        if row.snapshot_kind not in KIND_RANK:
+            raise PropLineError(f"unknown snapshot_kind {row.snapshot_kind!r}")
+        if not snapshot_visible_at_t(row.snapshot_at, as_of, exclude_exact_t=exclude_exact_t):
+            continue
+        current = best.get(row.book_key)
+        if current is None or _rank(row) > _rank(current):
+            best[row.book_key] = row
+    return best
+
+
 def median_prop_line_at_t(
     rows: Sequence[PropSnapshot],
     *,
@@ -161,20 +237,50 @@ def median_prop_line_at_t(
         PropLineError: a timestamp has no timezone, or a kind is not
             opening, live, or closing.
     """
-    best: dict[str, PropSnapshot] = {}
-    for row in rows:
-        if row.league != league or row.bdl_game_id != bdl_game_id or row.bdl_player_id != bdl_player_id:
-            continue
-        if row.market != market:
-            continue
-        if row.snapshot_kind not in KIND_RANK:
-            raise PropLineError(f"unknown snapshot_kind {row.snapshot_kind!r}")
-        if not snapshot_visible_at_t(row.snapshot_at, as_of, exclude_exact_t=exclude_exact_t):
-            continue
-        current = best.get(row.book_key)
-        if current is None or _rank(row) > _rank(current):
-            best[row.book_key] = row
+    best = _best_visible_books(
+        rows,
+        league=league,
+        bdl_game_id=bdl_game_id,
+        bdl_player_id=bdl_player_id,
+        market=market,
+        as_of=as_of,
+        exclude_exact_t=exclude_exact_t,
+    )
     return median_value([row.line for row in best.values()])
+
+
+def median_prop_prices_at_t(
+    rows: Sequence[PropSnapshot],
+    *,
+    league: str,
+    bdl_game_id: int,
+    bdl_player_id: int,
+    market: str,
+    as_of: datetime,
+    exclude_exact_t: bool = False,
+) -> tuple[float | None, float | None]:
+    """Return the median over price and under price for the books that set the line.
+
+    Visibility is ``snapshot_at <= T``, the same rule as the line. A book
+    with a line and a null price is skipped for that side only. No price
+    returns None, not -110.
+
+    Returns:
+        ``(over_odds, under_odds)``. Milestone-only markets leave both None
+        when those columns are null.
+    """
+    best = _best_visible_books(
+        rows,
+        league=league,
+        bdl_game_id=bdl_game_id,
+        bdl_player_id=bdl_player_id,
+        market=market,
+        as_of=as_of,
+        exclude_exact_t=exclude_exact_t,
+    )
+    overs = [float(row.over_odds) for row in best.values() if row.over_odds is not None]
+    unders = [float(row.under_odds) for row in best.values() if row.under_odds is not None]
+    return median_value(overs), median_value(unders)
 
 
 def prop_line_feature_values(
@@ -205,6 +311,46 @@ def prop_line_feature_values(
     return values
 
 
+def prop_price_feature_values(
+    rows: Sequence[PropSnapshot],
+    *,
+    league: str,
+    bdl_game_id: int,
+    bdl_player_id: int,
+    as_of: datetime,
+    exclude_exact_t: bool = False,
+) -> dict[str, float | None]:
+    """Return over and under American prices for every catalog market.
+
+    The clock is the same ``snapshot_at <= T`` rule as the line. A market
+    with no posted side is None.
+    """
+    values: dict[str, float | None] = {}
+    for market in CATALOG_MARKETS:
+        over, under = median_prop_prices_at_t(
+            rows,
+            league=league,
+            bdl_game_id=bdl_game_id,
+            bdl_player_id=bdl_player_id,
+            market=market,
+            as_of=as_of,
+            exclude_exact_t=exclude_exact_t,
+        )
+        values[prop_over_odds_column(market)] = over
+        values[prop_under_odds_column(market)] = under
+    return values
+
+
+def _optional_odds(record: object, key: str) -> int | None:
+    try:
+        value = record[key]  # type: ignore[index]
+    except (KeyError, IndexError):
+        return None
+    if value is None:
+        return None
+    return int(value)
+
+
 def _snapshot_from_record(record: object) -> PropSnapshot:
     line = record["line"]  # type: ignore[index]
     stamp = record["snapshot_at"]  # type: ignore[index]
@@ -219,6 +365,9 @@ def _snapshot_from_record(record: object) -> PropSnapshot:
         snapshot_kind=str(record["snapshot_kind"]),  # type: ignore[index]
         snapshot_at=stamp,
         line=float(line),
+        over_odds=_optional_odds(record, "over_odds"),
+        under_odds=_optional_odds(record, "under_odds"),
+        milestone_odds=_optional_odds(record, "milestone_odds"),
     )
 
 
@@ -228,19 +377,26 @@ async def load_prop_line_snapshots(
     league: str,
     seasons: range,
     include_prop_lines: bool,
+    include_prop_prices: bool = False,
 ) -> list[PropSnapshot]:
-    """Load prop snapshots for ``seasons``. The flag must be true.
+    """Load prop snapshots for ``seasons``. The line flag must be true.
 
     The cutoff is not applied here. :func:`prop_line_feature_values` keeps
     a row when ``snapshot_at <= T``, unless the caller drops exact T.
+    ``include_prop_prices`` selects the price columns. Off keeps the
+    original line-only query.
 
     Raises:
-        PropLineError: ``include_prop_lines`` is false.
+        PropLineError: ``include_prop_lines`` is false, or prices are
+            requested without lines.
     """
     assert_prop_lines_opt_in(include_prop_lines)
+    if include_prop_prices and not include_prop_lines:
+        raise PropLineError("prop prices require include_prop_lines")
+    sql = PROP_SNAPSHOT_PRICE_SQL if include_prop_prices else PROP_SNAPSHOT_SQL
     rows: list[PropSnapshot] = []
     for season in seasons:
-        fetched = await conn.fetch(PROP_SNAPSHOT_SQL, league, season)  # type: ignore[attr-defined]
+        fetched = await conn.fetch(sql, league, season)  # type: ignore[attr-defined]
         for record in fetched:
             rows.append(_snapshot_from_record(record))
     return rows

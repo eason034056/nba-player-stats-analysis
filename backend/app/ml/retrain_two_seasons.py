@@ -395,6 +395,26 @@ def assert_shared_row_mask(key_lists: Mapping[str, Sequence[tuple[object, ...]]]
         raise RetrainError(str(exc)) from exc
 
 
+def assert_nba_league(frame: pd.DataFrame, *, role: str) -> None:
+    """Raise unless every row has ``league == "nba"``.
+
+    The split used to filter on season only. A non-NBA row is not dropped
+    quietly and is not scored.
+
+    Raises:
+        RetrainError: the league column is missing, or any row is not ``nba``.
+    """
+    if frame.empty:
+        return
+    if "league" not in frame.columns:
+        raise RetrainError(f"{role} has no league column")
+    bad = sorted({str(value) for value in frame["league"].tolist() if str(value) != "nba"})
+    if bad:
+        raise RetrainError(
+            f"{role} includes league {bad[0]!r}. The split is league == 'nba' only."
+        )
+
+
 def _require_columns(frame: pd.DataFrame, role: str) -> None:
     needed = (
         "league",
@@ -449,10 +469,12 @@ def split_two_seasons(frame: pd.DataFrame, cutoff: date) -> TimeSplit:
         The five groups. Indexes are reset.
 
     Raises:
-        RetrainError: a required column is missing, a 2026-27 row is
-            present, the cutoff sits inside 2024-25, or the dates overlap.
+        RetrainError: a required column is missing, a row is not ``nba``,
+            a 2026-27 row is present, the cutoff sits inside 2024-25, or
+            the dates overlap.
     """
     _require_columns(frame, "dataset")
+    assert_nba_league(frame, role="dataset")
     try:
         _require_unique(frame, "dataset")
     except AblationError as exc:
