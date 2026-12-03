@@ -43,6 +43,8 @@ Ruff `--select E9,F63,F7,F82` on `edge_vs_line.py`, `multiseason.py`, `spo164_ro
 
 QA follow-up, empty database URL, `backend/tests/test_spo168*.py`, `backend/tests/test_pr153_qa2.py`, `backend/tests/test_pr155_qa.py`, and `backend/tests/test_spo164_synthetic_repro.py`: **88 passed.**
 
+The reproduction test ignores `python_version` and `library_version`. CI runs Python 3.11.18 and the committed file says 3.12.3. Picks, ROI, and skips still have to match.
+
 Ruff `--select E9,F63,F7,F82` on `edge_vs_line.py`, `test_pr155_qa.py`, and `test_spo164_synthetic_repro.py`. Clean.
 
 Full backend suite on throwaway PostgreSQL 16, bound to `127.0.0.1:5441` (not 5434). **2593 passed, 17 skipped, 4 xfailed, 0 failed.** `TestVpcIdConsole` did not fail in this run. The real database study was not run.

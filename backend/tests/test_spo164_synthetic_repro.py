@@ -19,7 +19,15 @@ from app.ml.edge_vs_line import _usable, main
 _REPO = Path(__file__).resolve().parents[2]
 _DATASET = _REPO / "backend" / "tests" / "fixtures" / "spo164" / "dataset.json"
 _METRICS = _REPO / "docs" / "decisions" / "SPO-164" / "synthetic_metrics.json"
-_STAMP_KEYS = {"code_version", "command", "recorded_at"}
+# The interpreter and the library name the machine that wrote the file.
+# CI runs 3.11. The numbers below these stamps still have to match.
+_STAMP_KEYS = {
+    "code_version",
+    "command",
+    "recorded_at",
+    "python_version",
+    "library_version",
+}
 
 
 def _same(left: object, right: object, path: str) -> None:
