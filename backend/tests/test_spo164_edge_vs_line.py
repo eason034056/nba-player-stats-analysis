@@ -25,6 +25,7 @@ from app.ml.edge_picks import (
 )
 from app.ml.edge_vs_line import (
     fit_edge_models,
+    choose_scaled_margin,
     injury_coverage,
     margin_hit_grid_edge,
     prediction_table,
@@ -699,3 +700,19 @@ def test_walk_forward_margin_dates_exclude_the_test_week_and_the_fit_dates() -> 
     points = result["regime_real_opener_walk_forward"]["markets"]["player_points"]
     assert points["unposted_line_skips"] == 0
     assert "margin_hit_grid_edge" in points["candidate"]
+
+
+def test_empty_held_out_does_not_mark_a_grid_edge() -> None:
+    """No held-out dates means no margin was chosen. The edge flag stays false."""
+    empty = pd.DataFrame(
+        {
+            "date": pd.Series(dtype="object"),
+            "y_player_points": pd.Series(dtype="float64"),
+        }
+    )
+    detail = choose_scaled_margin(None, empty, empty, "player_points")
+    assert detail["margin"] == 0.0
+    assert detail["margin_chosen"] is False
+    assert detail["hit_grid_edge"] is False
+    assert detail["used_fallback"] is True
+    assert detail["selection_dates"] == []
