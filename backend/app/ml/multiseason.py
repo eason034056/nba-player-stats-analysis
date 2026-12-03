@@ -46,10 +46,9 @@ from app.ml.baseline import (
 from app.ml.build_dataset import (
     MULTISEASON_LINE_FREE_END,
     MULTISEASON_LINE_FREE_START,
-    assert_multiseason_line_free_span,
 )
 from app.ml.game_odds import ODDS_COLUMNS
-from app.ml.labels import label_column_names
+from app.ml.labels import CATALOG_MARKETS, label_column_names
 from app.ml.prop_lines import prop_line_column_names
 from app.ml.retrain_two_seasons import injury_feature_names
 from app.ml.train_baseline import (
@@ -69,6 +68,10 @@ SEED = 168
 
 # Games on this date belong to 2026-27. The season integer 2026 is the same ban.
 FIRST_EXCLUDED_DATE = date(2026, 10, 1)
+
+# The 2020-21 Finals ended on 2021-07-20. Only that July maps to season 2020.
+COVID_FINALS_START = date(2021, 7, 1)
+COVID_FINALS_END = date(2021, 7, 31)
 
 # Data owner, 2026-12-02. Both ends are inclusive.
 REAL_OPENER_REGULAR_START = date(2026, 1, 27)
@@ -91,12 +94,27 @@ PICK_SCORER_PENDING = {
 }
 
 DOCUMENTED_EXPORT_COMMAND = (
+    "ML_DATABASE_URL=postgresql://<user>@<host>:<port>/<db> "
     "python -m app.ml.build_dataset --dsn-env ML_DATABASE_URL "
     "--seasons 2020:2025 --hours-before-tip 3 --absence-source reported "
     "--out player_games.parquet"
 )
 
-_BLOCKED_PREFIXES = ("prop_line_", "opening_", "implied_", "vig_", "line_", "y_")
+# Case-folded. The union of this branch and the other line-free deny list.
+_DENIED_PREFIXES = (
+    "prop_line_",
+    "prop_over_odds_",
+    "prop_under_odds_",
+    "prop_milestone_odds_",
+    "opening_",
+    "closing_",
+    "team_implied_",
+    "opp_implied_",
+    "line_",
+    "implied_",
+    "vig_",
+    "y_",
+)
 _MARKETS = tuple(SUM_MARKETS) + tuple(BINARY_MARKETS)
 _REQUIRED_COLUMNS = (
     "league",
@@ -132,10 +150,12 @@ class ScoreFold:
 class MultiseasonSplit:
     """The one split. Playoffs and stand-in rows are counted and unused.
 
-    ``ignored_before_window`` holds regular-season pregame rows from before
-    2020-21. Those seasons are not training rows. A 2019-20 game can still
-    sit inside a later row's last-10 columns, because the export builds
-    those columns from earlier games before this split runs.
+    ``ignored_before_window`` holds every row whose season integer is before
+    2020. Those rows are set aside before the date-to-season map, so a
+    2019-20 bubble date in August or October 2020 does not abort the split.
+    A 2019-20 game can still sit inside a later row's last-10 columns,
+    because the export builds those columns from earlier games before this
+    split runs.
     """
 
     train: pd.DataFrame
@@ -154,12 +174,15 @@ class MultiseasonSplit:
 
 
 def season_start_year(game_date: date) -> int:
-    """Return the BDL start year of the Oct-Jun season that contains ``game_date``.
+    """Return the BDL start year of the season that contains ``game_date``.
 
     October, November, and December belong to the season that starts that
     calendar year. January through June belong to the season that started
     the previous October. July, August, and September are outside an
-    Oct-Jun season.
+    Oct-Jun season, with one exception.
+
+    2021-07-01 through 2021-07-31 belong to 2020-21. The Finals that season
+    ended on 2021-07-20. A later July, including 2022-07-04, still raises.
 
     Args:
         game_date: The calendar date on the player-game row.
@@ -168,8 +191,11 @@ def season_start_year(game_date: date) -> int:
         The season integer stored on ``games.season``. 2024 means 2024-25.
 
     Raises:
-        MultiseasonError: the month is July, August, or September.
+        MultiseasonError: the month is July, August, or September, and the
+            date is not in July 2021.
     """
+    if COVID_FINALS_START <= game_date <= COVID_FINALS_END:
+        return 2020
     if game_date.month >= 10:
         return game_date.year
     if game_date.month <= 6:
@@ -218,24 +244,38 @@ def line_free_feature_names() -> tuple[str, ...]:
     return injury_feature_names()
 
 
-def _blocked_exact() -> frozenset[str]:
-    """Column names that are a line, a price, a game-odds field, or a label."""
-    names: set[str] = set(ODDS_COLUMNS)
-    names.update(LINE_COLUMNS)
-    names.update(prop_line_column_names())
-    names.update(POST_TIP_COLUMNS)
-    names.update(label_column_names())
+def _denied_exact() -> frozenset[str]:
+    """Case-folded names that are a line, a price, a final score, or a label.
+
+    ``home_score`` is the final score of the current game. It is not a
+    lagged box-score stat. The lagged stats are the last-5 and last-10
+    means. ``home_score`` stays denied.
+    """
+    names: set[str] = {name.casefold() for name in ODDS_COLUMNS}
+    names.update(name.casefold() for name in LINE_COLUMNS)
+    names.update(name.casefold() for name in prop_line_column_names())
+    names.update(name.casefold() for name in POST_TIP_COLUMNS)
+    names.update(name.casefold() for name in label_column_names())
+    for market in CATALOG_MARKETS:
+        names.add(f"prop_over_odds_{market}")
+        names.add(f"prop_under_odds_{market}")
+        names.add(f"prop_milestone_odds_{market}")
     names.update(
         {
             "missing_line",
             "line_missing",
             "implied_prob",
             "implied_probability",
+            "implied_total",
             "no_vig_prob",
             "line_movement",
             "vig",
             "spread",
             "total",
+            "price",
+            "line",
+            "home_score",
+            "opening_total",
             "game_odds_snapshots",
             "player_prop_snapshots",
         }
@@ -243,14 +283,30 @@ def _blocked_exact() -> frozenset[str]:
     return frozenset(names)
 
 
+def is_denied_feature(name: str) -> bool:
+    """Return whether ``name`` is a line, a price, or another blocked input.
+
+    The check is the case-folded union of this branch's deny list and the
+    other line-free deny list. A name is denied when it matches an exact
+    name, starts with a blocked prefix, or contains ``odds``, ``moneyline``,
+    or ``vig``. ``Opening_Total``, ``closing_spread``, and ``Price`` are
+    denied.
+
+    Args:
+        name: One requested feature column.
+
+    Returns:
+        True when the column must not enter the matrix.
+    """
+    folded = name.casefold()
+    if folded in _denied_exact() or folded.startswith(_DENIED_PREFIXES):
+        return True
+    return "odds" in folded or "moneyline" in folded or "vig" in folded
+
+
 def blocked_feature_names(names: Sequence[str]) -> tuple[str, ...]:
     """Return the prop, odds, line, or label names inside ``names``."""
-    exact = _blocked_exact()
-    found: list[str] = []
-    for name in names:
-        if name in exact or name.startswith(_BLOCKED_PREFIXES):
-            found.append(name)
-    return tuple(found)
+    return tuple(name for name in names if is_denied_feature(name))
 
 
 def assert_line_free_features(names: Sequence[str]) -> None:
@@ -384,57 +440,122 @@ def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str
     return blocks
 
 
+def _pick_group(record: Mapping[str, object]) -> str:
+    """Return the line-class group for one prediction record.
+
+    A record with ``line_class`` uses that label. Otherwise the date is
+    mapped with :func:`line_class_for`. A record with neither lands in the
+    placeholder group. Real openers and placeholder stamps never share a
+    group.
+    """
+    label = record.get("line_class")
+    if label in (
+        LINE_CLASS_REAL_OPENER,
+        LINE_CLASS_PLACEHOLDER,
+        LINE_CLASS_PLAYOFF_OPENER,
+    ):
+        return str(label)
+    raw_date = record.get("date")
+    if raw_date is None:
+        return LINE_CLASS_PLACEHOLDER
+    return line_class_for(_as_date(raw_date))
+
+
 def attach_pick_scores(
     records: Sequence[Mapping[str, object]],
     evaluator: Callable[[Sequence[Mapping[str, object]]], Mapping[str, object]] | None = None,
 ) -> dict[str, object]:
-    """Hand prediction records to the pick evaluator.
+    """Hand each line-class group to the pick evaluator on its own.
 
-    The default evaluator is not on this branch. The return value says
-    pending and has no hit rate, ROI, or interval. Pass the SPO-164
-    function after that branch merges. This function does not import it.
+    Real regular-season openers (2026-01-27 through 2026-03-22) and
+    placeholder stamps are never passed to the evaluator in one call, and
+    their results stay in separate groups. The default evaluator is not on
+    this branch. Each group then says pending and has no hit rate, ROI, or
+    interval. Pass the SPO-164 function after that branch merges. This
+    function does not import it.
 
     Args:
         records: One record per player-game and market.
-        evaluator: Callable that scores those records. ``None`` leaves the
-            scores pending.
+        evaluator: Callable that scores one group. ``None`` leaves every
+            group pending. An empty group is not passed to the callable.
 
     Returns:
-        The evaluator's mapping, or the pending marker.
+        A mapping with one result per line class. There is no number that
+        mixes the groups.
     """
+    buckets: dict[str, list[Mapping[str, object]]] = {
+        LINE_CLASS_REAL_OPENER: [],
+        LINE_CLASS_PLACEHOLDER: [],
+        LINE_CLASS_PLAYOFF_OPENER: [],
+    }
+    for record in records:
+        buckets[_pick_group(record)].append(record)
+    groups: dict[str, object] = {}
     if evaluator is None:
-        return dict(PICK_SCORER_PENDING)
-    scored = evaluator(records)
-    return dict(scored)
+        for name, rows in buckets.items():
+            groups[name] = {
+                "status": "pending",
+                "scorer": PICK_SCORER,
+                "reason": PICK_SCORER_PENDING["reason"],
+                "row_count": len(rows),
+            }
+        pending = dict(PICK_SCORER_PENDING)
+        pending["reason"] = (
+            str(PICK_SCORER_PENDING["reason"])
+            + " Real openers and placeholder lines stay in separate groups."
+        )
+        pending["groups"] = groups
+        return pending
+    for name, rows in buckets.items():
+        if not rows:
+            groups[name] = {
+                "status": "pending",
+                "scorer": PICK_SCORER,
+                "row_count": 0,
+            }
+            continue
+        scored = dict(evaluator(rows))
+        scored["row_count"] = len(rows)
+        groups[name] = scored
+    return {"groups": groups}
 
 
-def split_multiseason(frame: pd.DataFrame) -> MultiseasonSplit:
+def split_multiseason(frame: pd.DataFrame, *, league: str = "nba") -> MultiseasonSplit:
     """Split player-game rows into train, validation, and one test.
 
-    A row enters train when it is regular season, ``info_source`` is
-    ``pregame``, and its season is 2020, 2021, 2022, or 2023. Season 2024
-    is validation. Season 2025 is the test. The date on the row must fall
-    in the Oct-Jun season named by the season integer. Season 2026, and
-    any date on or after 2026-10-01, raises. The row is not dropped and
-    does not enter a fold.
+    Only ``league == "nba"`` is accepted. A row enters train when it is
+    regular season, ``info_source`` is ``pregame``, and its season is 2020,
+    2021, 2022, or 2023. Season 2024 is validation. Season 2025 is the test.
+    A season integer before 2020 is counted as ignored before any
+    date-to-season map, so a 2019-20 bubble date does not raise. From 2020
+    on, the date must fall in the season named by the season integer,
+    including 2021-07-01 through 2021-07-31 for season 2020. Season 2026,
+    and any date on or after 2026-10-01, raises. The row is not dropped
+    and does not enter a fold.
 
     Args:
         frame: One row per player-game, with the export's identity columns.
+        league: The only accepted league. The default is ``nba``.
 
     Returns:
         The split. Training dates are strictly before each score window.
 
     Raises:
-        MultiseasonError: a required column is missing, a 2026-27 row is
-            present, a date disagrees with its season, a player-game is
-            duplicated, the train window is empty, or a fold would train
-            on a date at or after its first score date.
+        MultiseasonError: the league is not ``nba``, a required column is
+            missing, a 2026-27 row is present, a date disagrees with its
+            season, a player-game is duplicated, the train window is empty,
+            or a fold would train on a date at or after its first score date.
     """
+    if league != "nba":
+        raise MultiseasonError("the split accepts league 'nba' only")
     missing = [name for name in _REQUIRED_COLUMNS if name not in frame.columns]
     if missing:
         raise MultiseasonError("frame is missing columns: " + ", ".join(missing))
     if frame.empty:
         raise MultiseasonError("the training split has no rows")
+    for value in frame["league"].tolist():
+        if not isinstance(value, str) or value != league:
+            raise MultiseasonError(f"league must be 'nba'. Got {value!r}.")
 
     seasons: list[int] = []
     dates: list[date] = []
@@ -450,6 +571,13 @@ def split_multiseason(frame: pd.DataFrame) -> MultiseasonSplit:
                 "2026-27 is not read, trained, or scored. "
                 f"season {season} date {day.isoformat()} cannot enter a fold."
             )
+        # A season before 2020 is unused. Do not map its date. The 2019-20
+        # bubble ran into August and October 2020, which the Oct-Jun map
+        # would reject or assign to 2020.
+        if season < MULTISEASON_LINE_FREE_START:
+            seasons.append(season)
+            dates.append(day)
+            continue
         mapped = season_start_year(day)
         if mapped != season:
             raise MultiseasonError(
@@ -464,14 +592,16 @@ def split_multiseason(frame: pd.DataFrame) -> MultiseasonSplit:
     work["_date"] = dates
     _assert_unique_player_games(work)
 
-    regular = work["season_type"].astype(str) == HEADLINE_SEASON_TYPE
-    excluded_not_regular = work.loc[~regular]
-    rest = work.loc[regular]
+    before_window = work["_season"] < MULTISEASON_LINE_FREE_START
+    ignored = work.loc[before_window]
+    later = work.loc[~before_window]
+    regular = later["season_type"].astype(str) == HEADLINE_SEASON_TYPE
+    excluded_not_regular = later.loc[~regular]
+    rest = later.loc[regular]
     pregame = rest["info_source"].astype(str) == HEADLINE_INFO_SOURCE
     excluded_not_pregame = rest.loc[~pregame]
     eligible = rest.loc[pregame]
 
-    ignored = eligible.loc[eligible["_season"] < MULTISEASON_LINE_FREE_START]
     train = eligible.loc[eligible["_season"].isin(TRAIN_SEASONS)]
     validation = eligible.loc[eligible["_season"] == VALIDATION_SEASON]
     test = eligible.loc[eligible["_season"] == TEST_SEASON]
@@ -583,6 +713,109 @@ def line_class_counts(records: Sequence[Mapping[str, object]]) -> dict[str, dict
     return counts
 
 
+def assert_frame_season_span(frame: pd.DataFrame) -> None:
+    """Raise when ``frame`` contains season 2026 or a later season.
+
+    The check reads the season column. It does not compare the constants
+    alone. A season before 2020 may be present. The split counts it as
+    ignored and does not train on it. The frame must also contain at least
+    one season from 2020-21 through 2025-26.
+
+    Args:
+        frame: Player-game rows with a ``season`` column.
+
+    Raises:
+        MultiseasonError: the season column is missing, a season is 2026
+            or later, or no scored season is present.
+    """
+    if frame.empty or "season" not in frame.columns:
+        raise MultiseasonError("frame has no season column")
+    seasons = [_season_int(value) for value in frame["season"].tolist()]
+    for season in seasons:
+        if season >= EXCLUDED_SEASON:
+            raise MultiseasonError(
+                "2026-27 is not read, trained, or scored. "
+                f"The frame includes season {season}."
+            )
+    if not any(
+        MULTISEASON_LINE_FREE_START <= season <= MULTISEASON_LINE_FREE_END
+        for season in seasons
+    ):
+        raise MultiseasonError("the frame has no season from 2020-21 through 2025-26")
+
+
+def _frame_season_span(frame: pd.DataFrame) -> dict[str, object]:
+    """Return the seasons actually present, plus the scored min and max."""
+    seasons = sorted({_season_int(value) for value in frame["season"].tolist()})
+    scored = [
+        season
+        for season in seasons
+        if MULTISEASON_LINE_FREE_START <= season <= MULTISEASON_LINE_FREE_END
+    ]
+    return {
+        "season_start": scored[0] if scored else None,
+        "season_end": scored[-1] if scored else None,
+        "seasons_in_frame": seasons,
+    }
+
+
+def validation_stop_gate(
+    validation_mae: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
+    """Decide whether the test fold may be scored.
+
+    A sum market is comparable when it has at least one paired row and both
+    MAE numbers are present. The gate fails when every comparable market
+    has a model MAE strictly greater than the last-10 MAE. A tie does not
+    fail the gate. The legal synthetic fixture is worse on points and tied
+    on the other markets, so it does not stop.
+
+    Args:
+        validation_mae: The ``mae_vs_last10`` block for the validation fold.
+
+    Returns:
+        ``failed``, the comparable markets, and the markets that are worse.
+    """
+    comparable: list[str] = []
+    worse: list[str] = []
+    for market, block in validation_mae.items():
+        count = int(block.get("row_count") or 0)
+        model = block.get("mae")
+        naive = block.get("naive_last10_mae")
+        if count == 0 or model is None or naive is None:
+            continue
+        comparable.append(str(market))
+        if float(model) > float(naive):
+            worse.append(str(market))
+    return {
+        "failed": bool(comparable) and len(worse) == len(comparable),
+        "comparable_markets": comparable,
+        "worse_than_last10": worse,
+        "rule": (
+            "Stop before the test when every comparable sum market "
+            "has a model MAE greater than the last-10 MAE."
+        ),
+    }
+
+
+def score_validation_fold(
+    split: MultiseasonSplit,
+    fitted: FittedBaseline,
+    names: Sequence[str],
+) -> list[dict[str, object]]:
+    """Score 2024-25. This call does not read the test fold."""
+    return prediction_records(split.folds()[0], fitted, names)
+
+
+def score_test_fold(
+    split: MultiseasonSplit,
+    fitted: FittedBaseline,
+    names: Sequence[str],
+) -> list[dict[str, object]]:
+    """Score 2025-26 once. Call this only after the validation gate passes."""
+    return prediction_records(split.folds()[1], fitted, names)
+
+
 def run_multiseason(
     frame: pd.DataFrame,
     *,
@@ -592,9 +825,12 @@ def run_multiseason(
 ) -> dict[str, object]:
     """Fit the line-free family and write prediction records plus MAE.
 
-    The export span is checked first, so a 2026-27 request fails before a
-    fold is built. Hyperparameters are the locked family. They are not
-    searched on 2024-25. Pick scores stay pending.
+    The seasons in ``frame`` are checked first, so a 2026-27 row fails
+    before a fold is built. Validation is scored on its own. The test is
+    a second call, and only when the validation gate does not fail.
+    Hyperparameters are the locked family. They are not searched on
+    2024-25. Any margin chosen there is chosen on placeholder lines.
+    Pick scores stay pending, in separate line-class groups.
 
     Args:
         frame: A dataset export, or the same columns in a data frame.
@@ -611,7 +847,7 @@ def run_multiseason(
         MultiseasonError: the span, the split, or the feature list is illegal,
             or validation or test has no rows.
     """
-    assert_multiseason_line_free_span(MULTISEASON_LINE_FREE_START, MULTISEASON_LINE_FREE_END)
+    assert_frame_season_span(frame)
     names = line_free_feature_names()
     assert_line_free_features(names)
     split = split_multiseason(frame)
@@ -620,9 +856,13 @@ def run_multiseason(
             "validation and test each need at least one pregame regular-season row"
         )
     fitted = fit_arm(split.train, names, seed)
-    records: list[dict[str, object]] = []
-    for fold in split.folds():
-        records.extend(prediction_records(fold, fitted, names))
+    validation_records = score_validation_fold(split, fitted, names)
+    validation_mae = mae_vs_last10(validation_records)
+    gate = validation_stop_gate(validation_mae)
+    test_records: list[dict[str, object]] = []
+    if not gate["failed"]:
+        test_records = score_test_fold(split, fitted, names)
+    records = validation_records + test_records
     folded = pd.concat([split.train, split.validation, split.test], ignore_index=True)
     provenance: dict[str, object] = {
         "ticket": "SPO-168",
@@ -633,10 +873,7 @@ def run_multiseason(
         "code_version": _stored_code_version(code_version) if code_version else "unknown",
         "seed": seed,
         "t_rule": T_RULE,
-        "dataset_export_span": {
-            "season_start": MULTISEASON_LINE_FREE_START,
-            "season_end": MULTISEASON_LINE_FREE_END,
-        },
+        "dataset_export_span": _frame_season_span(frame),
         "dataset_export_command": mask_command_string(DOCUMENTED_EXPORT_COMMAND),
         "split_choice": "train_2020_21_through_2023_24_validate_2024_25_test_2025_26_once",
         "split": _split_summary(split),
@@ -646,9 +883,12 @@ def run_multiseason(
         "features_dropped_all_missing_in_train": list(fitted.features_dropped_all_missing_in_train),
         "injury_coverage_by_season": injury_coverage_by_season(folded),
         "mae_vs_last10": {
-            "validation": mae_vs_last10([row for row in records if row["fold"] == "validation"]),
-            "test": mae_vs_last10([row for row in records if row["fold"] == "test"]),
+            "validation": validation_mae,
+            "test": mae_vs_last10(test_records),
         },
+        "validation_stop_gate": gate,
+        "test_scored": not bool(gate["failed"]),
+        "margin_chosen_on_placeholder_lines": True,
         "line_class_counts": line_class_counts(records),
         "pick_scores": attach_pick_scores(records),
         "prediction_count": len(records),

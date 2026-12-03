@@ -28,7 +28,7 @@ Walk-forward would publish a pick score for 2023-24 and 2024-25. Those seasons h
 
 Leakage is the second reason. The test season is not used to pick a model, a hyperparameter, or `m`. Training dates end in June 2024. Validation starts in October 2024. The test starts in October 2025. Each training date is before the first date in the fold it scores.
 
-Season drift is checked on 2024-25 with MAE against the last-10 mean. That check does not spend 2025-26. If that MAE is worse than the last-10 mean, the later real run stops and does not score the test. This protocol records the gate. This code does not apply it to a real export, because this PR does not run one.
+Season drift is checked on 2024-25 with MAE against the last-10 mean. That check does not spend 2025-26. The trainer scores validation first. It scores the test in a second call only when the gate passes. The gate fails when every comparable sum market has a model MAE greater than the last-10 MAE. A tie does not fail it. A season label before 2020 is ignored before the date map, so the 2019-20 bubble does not abort the split. July 2021 maps to 2020-21 so the Finals row can be dropped as a playoff. Any other league than `nba` raises.
 
 `m` chosen on 2024-25 is chosen on placeholder lines. The test report has to keep real-opener picks separate from placeholder picks. `m` is not tuned again on 2025-26.
 

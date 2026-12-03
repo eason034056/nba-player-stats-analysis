@@ -26,7 +26,10 @@ from app.ml.build_dataset import (
     DatasetError,
     assert_multiseason_line_free_span,
 )
+from app.ml.baseline import NAIVE_COMPONENTS
+from app.ml.features import features_for_target
 from app.ml.labels import CATALOG_MARKETS
+from app.ml.load import GameRecord, StatRecord
 from app.ml.multiseason import (
     TEST_SEASON,
     TRAIN_SEASONS,
@@ -36,11 +39,13 @@ from app.ml.multiseason import (
     attach_pick_scores,
     blocked_feature_names,
     injury_coverage_by_season,
+    is_denied_feature,
     line_class_for,
     line_free_feature_names,
     line_free_matrix,
     mae_vs_last10,
     run_multiseason,
+    score_test_fold,
     season_label,
     season_start_year,
     split_multiseason,
@@ -245,21 +250,44 @@ def test_injury_coverage_is_the_share_of_rows_with_a_value() -> None:
 
 
 def test_default_pick_call_site_does_not_score() -> None:
-    pending = attach_pick_scores([{"market": "player_points"}])
+    pending = attach_pick_scores(
+        [
+            {"market": "player_points", "line_class": "real_opener"},
+            {"market": "player_points", "line_class": "placeholder_first_seen_by_t"},
+        ]
+    )
     assert pending["status"] == "pending"
     assert "hit_rate" not in pending
     assert "roi" not in pending
     assert "interval" not in pending
+    groups = pending["groups"]
+    assert isinstance(groups, dict)
+    assert groups["real_opener"]["row_count"] == 1
+    assert groups["placeholder_first_seen_by_t"]["row_count"] == 1
 
-    seen: dict[str, int] = {}
+    seen: list[list[str]] = []
 
     def evaluator(records: list[dict[str, object]]) -> dict[str, object]:
-        seen["rows"] = len(records)
+        seen.append([str(row["line_class"]) for row in records])
         return {"status": "called"}
 
-    called = attach_pick_scores([{"market": "player_points"}], evaluator)
-    assert called == {"status": "called"}
-    assert seen["rows"] == 1
+    called = attach_pick_scores(
+        [
+            {"market": "player_points", "line_class": "real_opener", "bdl_game_id": 8},
+            {
+                "market": "player_points",
+                "line_class": "placeholder_first_seen_by_t",
+                "bdl_game_id": 7,
+            },
+        ],
+        evaluator,
+    )
+    assert seen == [["real_opener"], ["placeholder_first_seen_by_t"]]
+    scored = called["groups"]
+    assert isinstance(scored, dict)
+    assert scored["real_opener"]["status"] == "called"
+    assert scored["placeholder_first_seen_by_t"]["status"] == "called"
+    assert "hit_rate" not in json.dumps(called)
 
 
 def test_trainer_writes_predictions_mae_and_redacted_provenance(tmp_path: Path) -> None:
@@ -365,6 +393,8 @@ def test_module_cli_writes_the_same_mae(tmp_path: Path) -> None:
     provenance = tmp_path / "provenance.json"
     dataset.write_text(json.dumps(_legal_rows()), encoding="utf-8")
     env = os.environ.copy()
+    # This subprocess reads a JSON file and does not open a database.
+    # The empty value stops a stray load of a remote host from the repo env file.
     env["DATABASE_URL"] = ""
     env.pop("ML_DATABASE_URL", None)
     completed = subprocess.run(
@@ -389,3 +419,170 @@ def test_module_cli_writes_the_same_mae(tmp_path: Path) -> None:
     payload = json.loads(provenance.read_text(encoding="utf-8"))
     assert payload["mae_vs_last10"]["test"]["player_points"]["row_count"] == 1
     assert payload["ran_against_database"] is False
+
+
+def test_july_2021_finals_are_playoffs_and_july_2022_still_raises() -> None:
+    """2021-07-20 is 2020-21 and is dropped as a playoff. 2022-07-04 raises."""
+    assert season_start_year(date(2021, 7, 20)) == 2020
+    assert season_start_year(date(2021, 7, 31)) == 2020
+    rows = _legal_rows()
+    rows.append(_row(season=2020, date="2021-07-20", bdl_game_id=70, season_type="playoffs"))
+    split = split_multiseason(pd.DataFrame(rows))
+    excluded = {int(value) for value in split.excluded_not_regular["bdl_game_id"].tolist()}
+    assert 70 in excluded
+    assert 70 not in {int(value) for value in split.train["bdl_game_id"].tolist()}
+
+    later = _legal_rows()
+    later.append(_row(season=2021, date="2022-07-04", bdl_game_id=96, season_type="playoffs"))
+    with pytest.raises(MultiseasonError, match="outside an Oct-Jun"):
+        split_multiseason(pd.DataFrame(later))
+
+
+def test_pre_2020_bubble_dates_are_ignored_before_the_calendar() -> None:
+    """A 2019 row dated 2020-08 or 2020-10 is ignored, not mapped and not fatal."""
+    rows = _legal_rows()
+    rows.append(_row(season=2019, date="2020-08-15", bdl_game_id=80, season_type="playoffs"))
+    rows.append(_row(season=2019, date="2020-10-11", bdl_game_id=81))
+    split = split_multiseason(pd.DataFrame(rows))
+    ignored = {int(value) for value in split.ignored_before_window["bdl_game_id"].tolist()}
+    assert {11, 80, 81} <= ignored
+    trained = {int(value) for value in split.train["bdl_game_id"].tolist()}
+    assert ignored.isdisjoint(trained)
+
+
+def test_only_the_nba_league_is_accepted() -> None:
+    """A wnba row and a missing league raise. They do not enter the train fold."""
+    wnba = _legal_rows()
+    wnba.append(_row(league="wnba", season=2023, date="2024-04-10", bdl_game_id=40))
+    with pytest.raises(MultiseasonError, match="nba"):
+        split_multiseason(pd.DataFrame(wnba))
+    missing = _legal_rows()
+    missing[0]["league"] = None
+    with pytest.raises(MultiseasonError, match="nba"):
+        split_multiseason(pd.DataFrame(missing))
+    with pytest.raises(MultiseasonError, match="nba"):
+        split_multiseason(pd.DataFrame(_legal_rows()), league="wnba")
+
+
+def test_union_deny_list_blocks_each_odds_like_name() -> None:
+    """Each odds-like name is denied, including mixed case.
+
+    ``home_score`` is the final score of the current game. It is not a
+    lagged box-score stat, so it stays denied.
+    """
+    names = (
+        "prop_over_odds_player_points",
+        "prop_under_odds_player_points",
+        "prop_milestone_odds_player_points",
+        "team_implied_moneyline",
+        "opp_implied_moneyline",
+        "vig",
+        "VIG",
+        "vigorish",
+        "spread",
+        "total",
+        "implied_total",
+        "line_foo",
+        "line",
+        "LINE",
+        "closing_spread",
+        "closing_total",
+        "closing_spread_home",
+        "price",
+        "Price",
+        "Opening_Total",
+        "opening_spread",
+        "opening_moneyline",
+        "custom_odds",
+        "player_points_odds",
+        "home_score",
+    )
+    for name in names:
+        assert is_denied_feature(name) is True
+        assert name in blocked_feature_names((name,))
+        with pytest.raises(MultiseasonError, match="blocked column"):
+            assert_line_free_features((name,))
+    assert blocked_feature_names(line_free_feature_names()) == ()
+
+
+def test_failing_validation_gate_never_scores_the_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When every comparable market is worse than last-10, the test is not scored."""
+    rows = _legal_rows()
+    components = ("pts", "reb", "ast", "fg3m", "stl", "blk")
+    for row in rows:
+        if row["bdl_game_id"] not in (5, 6):
+            continue
+        for stat in components:
+            row[f"{stat}_last_10"] = 8
+            row[f"{stat}_last_5"] = 8
+        for market, stats in NAIVE_COMPONENTS.items():
+            row[f"y_{market}"] = 8 * len(stats)
+    calls: list[str] = []
+    real = score_test_fold
+
+    def wrapped(split, fitted, names):  # type: ignore[no-untyped-def]
+        calls.append("test")
+        return real(split, fitted, names)
+
+    monkeypatch.setattr("app.ml.multiseason.score_test_fold", wrapped)
+    result = run_multiseason(pd.DataFrame(rows))
+    assert result["provenance"]["validation_stop_gate"]["failed"] is True
+    assert result["provenance"]["test_scored"] is False
+    assert calls == []
+    assert [row for row in result["predictions"] if row["fold"] == "test"] == []
+
+
+def _form_stat(game_id: int, game_date: date, pts: int) -> StatRecord:
+    """One played game for the last-10 shift check. The id is synthetic."""
+    return StatRecord(
+        league="nba",
+        bdl_game_id=game_id,
+        bdl_player_id=7,
+        bdl_team_id=1,
+        season=2023,
+        game_date=game_date,
+        dnp=False,
+        seconds_played=100,
+        pts=pts,
+        reb=1,
+        ast=1,
+        fg3m=1,
+        stl=1,
+        blk=1,
+    )
+
+
+def test_mae_vs_last10_uses_a_window_that_excludes_the_current_game() -> None:
+    """The last-10 mean is earlier games only. The current game is not inside it.
+
+    Ten earlier games score 10. A same-day game that scores 99, and the
+    target game that scores 30, stay out. ``mae_vs_last10`` then sees 10,
+    so its baseline error is 20. If the window included the current date,
+    the mean would not be 10 and this assertion would fail.
+    """
+    history = [_form_stat(index, date(2024, 1, index), 10) for index in range(1, 11)]
+    history.append(_form_stat(11, date(2024, 1, 20), 99))
+    target = _form_stat(12, date(2024, 1, 20), 30)
+    game = GameRecord(
+        league="nba",
+        bdl_game_id=12,
+        season=2023,
+        game_date=date(2024, 1, 20),
+        datetime_utc=None,
+        season_type="regular_season",
+        home_team_id=1,
+    )
+    built = features_for_target(history + [target], target, game)
+    assert built["pts_last_10"] == 10.0
+    scored = mae_vs_last10(
+        [
+            {
+                "market": "player_points",
+                "actual": 30,
+                "predicted": 10,
+                "naive_last10": built["pts_last_10"],
+            }
+        ]
+    )
+    assert scored["player_points"]["naive_last10_mae"] == 20.0
+    assert scored["player_points"]["row_count"] == 1

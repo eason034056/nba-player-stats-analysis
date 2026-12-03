@@ -4,9 +4,9 @@ Train is 2020-21 through 2023-24. Validation is 2024-25. The test is
 2025-26, scored once. Features are box-score and injury columns. The
 command reads a Parquet or JSON export. It does not open a database.
 
-Run from ``backend/``::
+Run from ``backend/``. This command reads a file. It does not open a database::
 
-    DATABASE_URL="" python -m app.ml.retrain_multiseason \\
+    python -m app.ml.retrain_multiseason \\
         --dataset player_games.parquet \\
         --predictions predictions.json \\
         --provenance provenance.json

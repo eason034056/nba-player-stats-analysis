@@ -81,6 +81,53 @@ Each edit was restored. The suite was re-run and passed.
 - After both feature lists exist on `dev`, make them one list.
 - Choose hyperparameters and the margin on 2024-25 only. If validation MAE loses to the last-10 mean, do not score 2025-26.
 
+## QA fix round 1
+
+One new commit on the same branch. No rebase and no force-push.
+
+- `season_start_year` maps 2021-07-01 through 2021-07-31 to season 2020. A 2021-07-20 playoff row is then dropped as not regular season. 2022-07-04 still raises.
+- A season integer before 2020 is copied into `ignored_before_window` before any date-to-season map. A 2019 row dated 2020-08 or 2020-10 is ignored.
+- `is_denied_feature` is the case-folded union of this branch's deny list and the PR #150 list copied from `b612f163`. It also denies `closing_*`, `price`, and `Opening_Total`, and any name containing `odds`, `moneyline`, or `vig`. `home_score` stays denied. It is the final score of the current game, not a lagged stat.
+- `split_multiseason` takes `league="nba"` and raises on any other league or a missing league value.
+- `run_multiseason` calls `assert_frame_season_span` on the seasons in the frame. It scores validation, runs `validation_stop_gate`, and scores the test only when that gate does not fail. The gate fails when every comparable sum market is strictly worse than the last-10 mean. The legal fixture ties on most markets, so it still scores the test.
+- `attach_pick_scores` returns one result per line class. Real openers and placeholder stamps are never passed to the evaluator together.
+- Commands that need a database use `ML_DATABASE_URL=postgresql://<user>@<host>:<port>/<db>`. The no-database CLI test still sets `DATABASE_URL=""` so a stray env file cannot open a remote host. That empty value is not a connection string.
+
+QA tests edited, and why:
+
+- `test_allow_lists_match_and_deny_rules_diverge` and `test_mixed_case_closing_price_and_suffix_odds_fail_at_the_allow_list`. They locked the old gap. The union now blocks those names with `blocked column`.
+- `test_wnba_rows_use_the_nba_calendar_and_there_is_no_league_argument`. It kept a `wnba` row and asserted no league parameter. The split now raises.
+- `test_export_span_gate_is_unwired_and_default_columns_are_unchanged`. It required the trainer to call the span helper on the constants. The trainer now checks the frame. `export_dataset` is still unwired.
+
+`test_last10_pairs_the_same_rows_and_an_unshifted_value_survives` was left as written. `mae_vs_last10` still scores the number it is given. The shift is the export window in `features_for_target`. `test_mae_vs_last10_uses_a_window_that_excludes_the_current_game` fails if that window includes the current date.
+
+### Tests this round
+
+From `backend/`, with `DATABASE_URL=""`.
+
+- `tests/test_spo168_qa_review.py`: 44 passed.
+- `tests/test_spo168_multiseason_line_free.py`: 19 passed.
+- Those two plus `test_spo158_ml_baseline.py`, `test_spo162_retrain_two_seasons.py`, and the 2026 injury-clock test: 95 passed.
+
+Full backend suite, `DATABASE_URL` set to a throwaway PostgreSQL 16 on `127.0.0.1:5441` (not 5434): **2346 passed, 17 skipped, 4 xfailed, 0 failed**. Ruff (`E9,F63,F7,F82`) and `compileall` were clean. `TestVpcIdConsole` did not fail in this run.
+
+### Mutation checks this round
+
+Each edit was restored, then the tests passed again.
+
+1. **Unshifted last-10.** `features.py` kept same-day games in the window. `test_mae_vs_last10_uses_a_window_that_excludes_the_current_game` and `test_form_window_drops_the_same_day_game` failed: `assert 20.9 == 10.0`.
+2. **Stop gate.** `validation_stop_gate` was forced not to fail. `test_failing_validation_gate_never_scores_the_test` failed: `assert False is True`.
+3. **July 2021 map.** The July 2021 return was removed. `test_covid_2020_21_july_finals_are_excluded_not_fatal` failed: `2021-07-20 is outside an Oct-Jun NBA season`.
+4. **Odds substring.** The `odds` word check was removed. `test_mixed_case_closing_price_and_suffix_odds_fail_at_the_allow_list[custom_odds]` failed: `assert False is True`.
+
+### pstack steps this round
+
+**how.** Re-read `season_start_year`, the split loop, `blocked_feature_names`, and `run_multiseason`. The July raise happened before the playoff filter. The span call used the constants 2020 and 2025. Validation and test were scored in one loop.
+
+**architect.** Keep the calendar exception to July 2021 only. Drop pre-2020 by the season integer before the map, instead of extending the 2019-20 calendar through October. Deny by case-folded union in this module, without importing the unmerged branch. Score validation and test as two functions so the gate can skip the second call. Group pick scores by `line_class`.
+
+**prove-it-works.** The QA file, the SPO-168 file, the related ML tests, and the full backend suite were run. The four mutations went red and were restored. The suite was run again and passed. No real history database was used.
+
 ## Progress notes (for the docs PR)
 
-SPO-168 adds the line-free multi-season split and a file-based trainer. The split is train 2020-21 through 2023-24, validate 2024-25, test 2025-26 once. 2026-27 raises. Pick hit rate and ROI are not computed yet. No real-database run in this PR.
+SPO-168 adds the line-free multi-season split and a file-based trainer. The split is train 2020-21 through 2023-24, validate 2024-25, test 2025-26 once. July 2021 belongs to 2020-21 so the Finals row can be dropped as a playoff. Seasons before 2020 are ignored before the date map. Only `nba` is accepted. The test is scored only after the validation gate. 2026-27 raises. Pick hit rate and ROI are not computed yet. No real-database run in this PR.

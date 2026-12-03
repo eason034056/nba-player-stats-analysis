@@ -39,3 +39,5 @@ Official injury rows for 2020-21 through 2023-24 are being backfilled by the bac
 `injury_coverage_by_season` reports, for each season in a fold, the share of rows with any official injury value. A zero counts as a value. A null does not. This PR does not run that function on a real export, so this file has no coverage number.
 
 The real run waits for that backfill and for the player-id match. A fit before that is a box-score fit on the seasons where the injury columns are entirely missing. The existing rule drops an all-missing training column. The provenance lists those dropped columns. Do not read a missing injury column as "the player is healthy."
+
+The deny check is case-folded. It blocks this branch's names and the other line-free list, including `closing_*`, `price`, and `Opening_Total`, and any name that contains `odds`, `moneyline`, or `vig`. `home_score` stays out. It is the final score of the current game, not a lagged stat. The lagged stats are the last-5 and last-10 means. Those means are built from games dated before the target, so the current game is not inside `pts_last_10`.
