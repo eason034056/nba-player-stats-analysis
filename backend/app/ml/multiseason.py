@@ -18,6 +18,7 @@ after the fit. That scorer uses ``edge = prediction - line`` only.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -45,13 +46,14 @@ from app.ml.build_dataset import (
     MULTISEASON_LINE_FREE_END,
     MULTISEASON_LINE_FREE_START,
 )
-from app.ml.edge_picks import evaluate_edge_picks
+from app.ml.edge_picks import DEFAULT_SEED, evaluate_edge_picks
+from app.ml.edge_vs_line import margin_hit_grid_edge
 from app.ml.line_free import (
     assert_line_free_features,
     is_denied_feature,
     line_free_feature_names as _shared_line_free_feature_names,
 )
-from app.ml.prop_lines import prop_over_odds_column, prop_under_odds_column
+from app.ml.prop_lines import prices_at_posted_line, prop_book_quotes_column
 from app.ml.train_baseline import (
     FittedBaseline,
     _predict_probability,
@@ -65,7 +67,27 @@ from app.ml.train_baseline import (
 TRAIN_SEASONS: tuple[int, ...] = (2020, 2021, 2022, 2023)
 VALIDATION_SEASON = 2024
 TEST_SEASON = 2025
+# Fit seed for this study. Pick intervals use edge_picks.DEFAULT_SEED (164)
+# so the bootstrap matches the edge study.
 SEED = 168
+
+# Inclusive regular-season dates from the NBA.com schedule releases.
+# Play-in and playoffs sit outside the window. A regular_season label
+# on those dates is rejected. 2025-26 matches the ESPN schedule fixture.
+# 2020-21: https://www.nba.com/news/2020-21-nba-schedule-first-part-official-release
+# 2021-22: https://www.nba.com/news/nba-releases-schedule-2021-22-season
+# 2022-23: https://www.nba.com/news/nba-unveils-2022-23-regular-season-schedule
+# 2023-24: https://www.nba.com/news/2023-24-nba-regular-season-schedule
+# 2024-25: https://www.nba.com/news/2024-25-nba-regular-season-schedule
+# 2025-26: https://www.nba.com/news/2025-26-nba-regular-season-schedule
+REGULAR_SEASON_WINDOWS: dict[int, tuple[date, date]] = {
+    2020: (date(2020, 12, 22), date(2021, 5, 16)),
+    2021: (date(2021, 10, 19), date(2022, 4, 10)),
+    2022: (date(2022, 10, 18), date(2023, 4, 9)),
+    2023: (date(2023, 10, 24), date(2024, 4, 14)),
+    2024: (date(2024, 10, 22), date(2025, 4, 13)),
+    2025: (date(2025, 10, 21), date(2026, 4, 12)),
+}
 
 # Games on this date belong to 2026-27. The season integer 2026 is the same ban.
 FIRST_EXCLUDED_DATE = date(2026, 10, 1)
@@ -291,9 +313,9 @@ def mae_vs_last10(records: Sequence[Mapping[str, object]]) -> dict[str, dict[str
     ``naive_last10`` are all present. The two means use that same set of
     rows. A missing last-10 is left out of both means. It is not filled
     with zero. Binary markets are omitted. A paired row must set
-    ``last10_pregame`` to true. :func:`prediction_records` sets that flag
-    because ``naive_last10`` comes from the prior-window columns. A row
-    that does not say so raises. That is the unshifted last-10.
+    ``last10_pregame`` true. :func:`prediction_records` sets that flag
+    only when every component came from a ``*_last_10`` column. A last-5
+    fallback does not. A row that does not say so raises.
 
     Args:
         records: Prediction records from :func:`prediction_records`.
@@ -389,11 +411,95 @@ def _player_game_count(rows: Sequence[Mapping[str, object]]) -> int:
     return len(keys)
 
 
+def _missing_cell(value: object) -> bool:
+    """True when a cell is null or not a finite number."""
+    if value is None or isinstance(value, bool):
+        return True
+    try:
+        if pd.isna(value):
+            return True
+    except TypeError:
+        pass
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return True
+    return not math.isfinite(number)
+
+
+def _shifted_last10(row: Mapping[str, object], market: str) -> bool:
+    """True when every component of ``naive_last10`` came from ``*_last_10``.
+
+    Those columns are the shifted pre-game window. A last-5 fallback, or a
+    hand-built number with no last-10 column, is not that window.
+    """
+    components = NAIVE_COMPONENTS.get(market)
+    if not components:
+        return False
+    return all(not _missing_cell(row.get(f"{stat}_last_10")) for stat in components)
+
+
+def _books_from_quotes(cell: object) -> list[dict[str, object]] | None:
+    """Parse one quote cell. None means the row has no quote payload.
+
+    A list of book objects is used as-is. A JSON string is parsed. A
+    missing cell is a skip, not a stored American price.
+    """
+    if cell is None:
+        return None
+    if isinstance(cell, str):
+        text = cell.strip()
+        if not text:
+            return None
+        try:
+            parsed: object = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise MultiseasonError("a prop book quote cell is not JSON") from exc
+    elif isinstance(cell, list):
+        parsed = cell
+    else:
+        try:
+            if pd.isna(cell):
+                return None
+        except TypeError:
+            pass
+        raise MultiseasonError("a prop book quote cell is not a list")
+    if not isinstance(parsed, list):
+        raise MultiseasonError("a prop book quote cell is not a list")
+    books: list[dict[str, object]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            raise MultiseasonError("a prop book quote is not an object")
+        books.append(item)
+    return books
+
+
+def _bet_line(row: Mapping[str, object]) -> float:
+    """Return the evaluation line, or NaN when the row has none."""
+    raw = row.get("evaluation_line", row.get("line"))
+    if _missing_cell(raw):
+        return float("nan")
+    return float(raw)  # type: ignore[arg-type]
+
+
+def _posted_prices(row: Mapping[str, object]) -> tuple[float | None, float | None, bool]:
+    """Price one pick from books that posted the bet line.
+
+    Stored American columns are ignored. No quote payload, or no book on
+    that exact line, is an unposted skip.
+    """
+    books = _books_from_quotes(row.get("book_quotes"))
+    if books is None:
+        return None, None, False
+    return prices_at_posted_line(books, _bet_line(row))
+
+
 def _edge_frame(rows: Sequence[Mapping[str, object]]) -> pd.DataFrame:
     """Build the columns :func:`evaluate_edge_picks` requires.
 
-    ``line`` is ``evaluation_line``. Prices are copied for the bet score.
-    Neither column is a training feature.
+    ``line`` is ``evaluation_line``. ``over_price`` and ``under_price``
+    are the values :func:`prices_at_posted_line` just returned. Stored
+    American columns are not read. Neither price is a training feature.
     """
     return pd.DataFrame(
         {
@@ -401,15 +507,130 @@ def _edge_frame(rows: Sequence[Mapping[str, object]]) -> pd.DataFrame:
             "prediction": [row.get("predicted", row.get("prediction")) for row in rows],
             "line": [row.get("evaluation_line", row.get("line")) for row in rows],
             "actual": [row.get("actual") for row in rows],
-            "over_price": [row.get("over_price", row.get("over_odds")) for row in rows],
-            "under_price": [row.get("under_price", row.get("under_odds")) for row in rows],
+            "over_price": [row.get("posted_over") for row in rows],
+            "under_price": [row.get("posted_under") for row in rows],
         }
     )
+
+
+def _grid_margins(grid: object) -> list[float]:
+    """Margin numbers from a choice grid. Score dicts and bare numbers both count."""
+    if not isinstance(grid, list):
+        return []
+    values: list[float] = []
+    for item in grid:
+        if isinstance(item, dict) and "margin" in item:
+            values.append(float(item["margin"]))
+        elif isinstance(item, (int, float)) and not isinstance(item, bool):
+            values.append(float(item))
+    return values
+
+
+def _stamp_shared_margin(scored: dict[str, object], choice: Mapping[str, object] | None) -> None:
+    """Record the margin grid and whether the choice sits on a grid end.
+
+    Groups that receive a margin already chosen elsewhere keep that grid.
+    ``hit_grid_edge`` is true when the margin is the low or high end of a
+    grid with more than one point. A one-point fallback grid is not an edge.
+    """
+    stored = dict(scored.get("margin_choice") or {})
+    if choice is not None:
+        stored["grid"] = list(choice.get("grid") or [])
+    margins = _grid_margins(stored.get("grid"))
+    hit = margin_hit_grid_edge(
+        float(scored["margin"]),  # type: ignore[arg-type]
+        margins,
+        scaled=len(margins) > 1,
+    )
+    stored["hit_grid_edge"] = hit
+    scored["margin_choice"] = stored
+    scored["hit_grid_edge"] = hit
+    scored["margin_hit_grid_edge"] = hit
+
+
+def _fallback_choice() -> dict[str, object]:
+    """Margin 0 when no validation row can choose. The flag matches the edge study."""
+    return {
+        "margin": 0.0,
+        "used_fallback": True,
+        "grid": [],
+        "rows": "train",
+        "rule": "no validation row chose a margin",
+        "hit_grid_edge": False,
+    }
+
+
+def _score_market(
+    market: str,
+    market_rows: Sequence[Mapping[str, object]],
+    margins: dict[str, float],
+    choices: dict[str, dict[str, object]],
+    *,
+    learn_margin: bool,
+) -> dict[str, object]:
+    """Score one market. An unposted line is skipped and counted."""
+    priced: list[dict[str, object]] = []
+    skips = 0
+    for row in market_rows:
+        over, under, posted = _posted_prices(row)
+        if not posted:
+            skips += 1
+            continue
+        priced.append({**dict(row), "posted_over": over, "posted_under": under})
+    if not priced:
+        choice = _fallback_choice() if learn_margin else dict(choices.get(market) or _fallback_choice())
+        margin = 0.0 if learn_margin else float(margins.get(market, 0.0))
+        if learn_margin:
+            margins[market] = margin
+            choices[market] = choice
+        block: dict[str, object] = {
+            "market": market,
+            "margin": margin,
+            "margin_choice": choice,
+            "model": {"n_picks": 0, "n_priced": 0},
+            "test_rows": 0,
+            "unposted_line_skips": skips,
+        }
+        _stamp_shared_margin(block, choices.get(market))
+        return block
+    frame = _edge_frame(priced)
+    if learn_margin:
+        mask = [str(row.get("fold")) == "validation" for row in priced]
+        if any(mask):
+            scored = evaluate_edge_picks(
+                frame,
+                train_mask=mask,
+                market=market,
+                seed=DEFAULT_SEED,
+            )
+        else:
+            scored = evaluate_edge_picks(
+                frame,
+                margin=0.0,
+                market=market,
+                seed=DEFAULT_SEED,
+            )
+            scored["margin"] = 0.0
+            scored["margin_choice"] = _fallback_choice()
+        margins[market] = float(scored["margin"])
+        choices[market] = dict(scored["margin_choice"])
+        _stamp_shared_margin(scored, choices[market])
+    else:
+        scored = evaluate_edge_picks(
+            frame,
+            margin=margins.get(market, 0.0),
+            market=market,
+            seed=DEFAULT_SEED,
+        )
+        _stamp_shared_margin(scored, choices.get(market))
+    scored["unposted_line_skips"] = skips
+    return scored
 
 
 def _score_one_group(
     rows: Sequence[Mapping[str, object]],
     margins: dict[str, float],
+    choices: dict[str, dict[str, object]],
     *,
     learn_margin: bool,
 ) -> dict[str, object]:
@@ -423,32 +644,15 @@ def _score_one_group(
             by_market.setdefault(market, []).append(row)
     markets: dict[str, object] = {}
     for market, market_rows in by_market.items():
-        frame = _edge_frame(market_rows)
-        if learn_margin:
-            mask = [str(row.get("fold")) == "validation" for row in market_rows]
-            if any(mask):
-                scored = evaluate_edge_picks(
-                    frame,
-                    train_mask=mask,
-                    market=market,
-                    seed=SEED,
-                )
-            else:
-                scored = evaluate_edge_picks(
-                    frame,
-                    margin=margins.get(market, 0.0),
-                    market=market,
-                    seed=SEED,
-                )
-            margins[market] = float(scored["margin"])
-        else:
-            scored = evaluate_edge_picks(
-                frame,
-                margin=margins.get(market, 0.0),
-                market=market,
-                seed=SEED,
+        markets[market] = _plain_score(
+            _score_market(
+                market,
+                market_rows,
+                margins,
+                choices,
+                learn_margin=learn_margin,
             )
-        markets[market] = _plain_score(scored)
+        )
     return {
         "scorer": PICK_SCORER,
         "row_count": _player_game_count(rows),
@@ -461,10 +665,12 @@ def _score_groups_with_edge(
 ) -> dict[str, object]:
     """Choose the margin on placeholder validation rows, then score the other groups."""
     margins: dict[str, float] = {}
+    choices: dict[str, dict[str, object]] = {}
     scored = {
         name: _score_one_group(
             buckets[name],
             margins,
+            choices,
             learn_margin=name == LINE_CLASS_PLACEHOLDER,
         )
         for name in (
@@ -493,9 +699,10 @@ def attach_pick_scores(
     placeholder stamps are never passed to the evaluator in one call, and
     their results stay in separate groups. The default evaluator is
     :func:`app.ml.edge_picks.evaluate_edge_picks`. The margin is chosen on
-    the placeholder group's validation rows, then reused for the real
-    openers. The line is read only here, as ``evaluation_line``. It is not
-    a training column.
+    the placeholder group's validation rows, then reused. Prices come from
+    :func:`app.ml.prop_lines.prices_at_posted_line` on ``book_quotes``.
+    A line no book posted is skipped and counted. The line is read only
+    here, as ``evaluation_line``. It is not a training column.
 
     Args:
         records: One record per player-game and market.
@@ -528,6 +735,34 @@ def attach_pick_scores(
         scored["row_count"] = len(rows)
         groups[name] = scored
     return {"groups": groups}
+
+
+def _reject_regular_season_outside_window(day: date, season: int) -> None:
+    """Raise when a regular_season label falls outside that season's window.
+
+    The window is the NBA.com regular-season opener through the last
+    regular-season date. Play-in and Finals dates are outside it. A
+    playoff label is not checked here. July 2021 keeps the Finals
+    sentence because that month is the 2020-21 Finals, not a later July.
+    """
+    window = REGULAR_SEASON_WINDOWS.get(season)
+    if window is None:
+        raise MultiseasonError(
+            f"season {season} has no regular-season window. "
+            "The split covers 2020-21 through 2025-26."
+        )
+    start, end = window
+    if start <= day <= end:
+        return
+    if season == 2020 and COVID_FINALS_START <= day <= COVID_FINALS_END:
+        raise MultiseasonError(
+            f"{day.isoformat()} is outside the 2020-21 regular-season window. "
+            "July 2021 is the Finals. A regular_season label on that date is rejected."
+        )
+    raise MultiseasonError(
+        f"{day.isoformat()} is outside the {season_label(season)} regular-season window "
+        f"({start.isoformat()} through {end.isoformat()})."
+    )
 
 
 def split_multiseason(frame: pd.DataFrame, *, league: str = "nba") -> MultiseasonSplit:
@@ -601,16 +836,19 @@ def split_multiseason(frame: pd.DataFrame, *, league: str = "nba") -> Multiseaso
     work["_season"] = seasons
     work["_date"] = dates
     _assert_unique_player_games(work)
-    for day, season_type in zip(
+    # Seasons before 2020 are ignored later. Do not apply the regular-season
+    # window to them, including a July 2021 label on a 2019 row.
+    for day, season_type, season in zip(
         work["_date"].tolist(),
         work["season_type"].astype(str).tolist(),
+        work["_season"].tolist(),
         strict=True,
     ):
-        if COVID_FINALS_START <= day <= COVID_FINALS_END and season_type == HEADLINE_SEASON_TYPE:
-            raise MultiseasonError(
-                f"{day.isoformat()} is outside the 2020-21 regular-season window. "
-                "July 2021 is the Finals. A regular_season label on that date is rejected."
-            )
+        if int(season) < MULTISEASON_LINE_FREE_START:
+            continue
+        if season_type != HEADLINE_SEASON_TYPE:
+            continue
+        _reject_regular_season_outside_window(day, int(season))
 
     before_window = work["_season"] < MULTISEASON_LINE_FREE_START
     ignored = work.loc[before_window]
@@ -692,8 +930,7 @@ def prediction_records(
         for market in _MARKETS:
             line_column = f"prop_line_{market}"
             naive = naive_projection(row, market) if market in NAIVE_COMPONENTS else None
-            over_price = row.get(prop_over_odds_column(market), row.get("over_odds"))
-            under_price = row.get(prop_under_odds_column(market), row.get("under_odds"))
+            quote_column = prop_book_quotes_column(market)
             records.append(
                 {
                     "league": str(row["league"]),
@@ -708,10 +945,9 @@ def prediction_records(
                     "predicted": _json_number(predicted_by_market[market][index]),
                     "actual": _json_number(row.get(f"y_{market}")),
                     "naive_last10": _json_number(naive),
-                    "last10_pregame": True,
+                    "last10_pregame": _shifted_last10(row, market),
                     "evaluation_line": _json_number(row.get(line_column)),
-                    "over_price": _json_number(over_price),
-                    "under_price": _json_number(under_price),
+                    "book_quotes": row.get(quote_column),
                     "line_class": line_class_for(day),
                     "line_is_feature": False,
                 }

@@ -264,8 +264,7 @@ def test_default_pick_call_site_scores_groups_apart() -> None:
                 "predicted": 10,
                 "evaluation_line": 12,
                 "actual": 14,
-                "over_price": -110,
-                "under_price": -110,
+                "book_quotes": [{"line": 12.0, "over": -110, "under": -110}],
             },
             {
                 "market": "player_points",
@@ -277,8 +276,7 @@ def test_default_pick_call_site_scores_groups_apart() -> None:
                 "predicted": 10,
                 "evaluation_line": 9,
                 "actual": 11,
-                "over_price": -110,
-                "under_price": -110,
+                "book_quotes": [{"line": 9.0, "over": -110, "under": -110}],
             },
         ]
     )
@@ -607,6 +605,18 @@ def _form_stat(game_id: int, game_date: date, pts: int) -> StatRecord:
         stl=1,
         blk=1,
     )
+
+
+def test_last5_fallback_is_not_the_pregame_last10() -> None:
+    """A last-5 fill-in is not the shifted last-10, so the MAE refuses it."""
+    rows = _legal_rows()
+    for row in rows:
+        if row["bdl_game_id"] != 5:
+            continue
+        row["pts_last_10"] = None
+        row["pts_last_5"] = 4
+    with pytest.raises(MultiseasonError, match="shifted pre-game"):
+        run_multiseason(pd.DataFrame(rows))
 
 
 def test_mae_vs_last10_uses_a_window_that_excludes_the_current_game() -> None:
