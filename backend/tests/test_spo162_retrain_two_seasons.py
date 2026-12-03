@@ -38,10 +38,13 @@ from app.ml.retrain_two_seasons import (
     assert_time_ordered,
     box_score_feature_names,
     choose_baseline,
+    date_in_windows,
     fit_arm_models,
     main,
     odds_feature_names,
+    parse_real_opener_windows,
     prop_coverage_note,
+    real_opener_mask,
     run_retrain,
     shared_ready_mask,
     split_two_seasons,
@@ -433,6 +436,25 @@ def test_hand_metrics_match_the_training_mean() -> None:
     assert payload["decision"]["exclude_props_at_t_stays_off"] is True
     assert payload["decision"]["placeholder_flag_stays_off"] is True
     assert payload["decision"]["production_flags_changed"] is False
+    assert payload["decision"]["props_measurable"] is False
+    assert payload["decision"]["prop_evidence"] == "not_measurable"
+    assert "not measurable" in str(payload["recommendation"])
+    subset = payload["real_opener_subset"]
+    assert subset["rows"] == 2
+    assert subset["game_dates"] == 1
+    assert subset["status"] == "scored"
+    assert subset["windows"] == [
+        {"start": "2026-01-27", "end": "2026-03-22", "inclusive": True}
+    ]
+    subset_points = subset["markets"]["player_points"]["box_score"]
+    assert subset_points["mae"] == pytest.approx(mae)
+    assert subset_points["pinball"] == pytest.approx(mae / 2)
+    assert subset_points["rows_scored"] == 2
+    season_window = subset["prop_line_coverage"]["season_2025_regular_pregame"]
+    assert season_window["inside"]["rows"] == 3
+    assert season_window["outside"]["rows"] == 4
+    assert season_window["inside"]["prop_line_share"] == 1
+    assert season_window["outside"]["prop_line_share"] == 1
     text = json.dumps(payload)
     assert "bdl_player_id" not in text
     assert "postgresql://" not in text
@@ -592,6 +614,74 @@ def test_choose_baseline_follows_the_prewritten_rule() -> None:
     assert dropped_t["exclude_exact_t_needs_ticket"] is True
     assert dropped_t["selected_arm"] == "box_score"
     assert dropped_t["exclude_props_at_t_stays_off"] is True
+
+    full_odds = _arm_markets({**base, "versus_naive": win, "versus_box_score": win})
+    hidden = choose_baseline(
+        {
+            "injury": _arm_markets(base),
+            "odds": full_odds,
+            "both": _arm_markets(base),
+            "both_placeholder": _arm_markets({**base, "versus_both": win}),
+            "box_score": _arm_markets(base),
+        },
+        eligible=eligible,
+        ineligible_reason={},
+        cluster_count=20,
+        subset_comparisons={
+            "odds": _arm_markets(base),
+            "both": _arm_markets(base),
+            "both_placeholder": _arm_markets({**base, "versus_both": win}),
+        },
+        subset_dates=2,
+    )
+    assert hidden["code"] == "keep_box_score"
+    assert hidden["props_measurable"] is False
+    assert hidden["prop_evidence"] == "not_measurable"
+    assert "not measurable" in str(hidden["text"])
+    assert hidden["placeholder_gain_needs_ticket"] is False
+    assert "odds" not in hidden["candidates"]
+
+    primary = choose_baseline(
+        {
+            "injury": _arm_markets(base),
+            "odds": _arm_markets(base),
+            "both": _arm_markets(base),
+            "box_score": _arm_markets(base),
+        },
+        eligible=eligible,
+        ineligible_reason={},
+        cluster_count=20,
+        subset_comparisons={"odds": full_odds, "both": _arm_markets(base)},
+        subset_dates=20,
+    )
+    assert primary["code"] == "baseline_odds"
+    assert primary["prop_evidence"] == "real_opener_subset"
+
+
+def test_real_opener_window_rejects_a_reversed_range() -> None:
+    windows = parse_real_opener_windows("2026-01-27:2026-03-22")
+    assert date_in_windows(date(2026, 1, 27), windows) is True
+    assert date_in_windows(date(2026, 3, 22), windows) is True
+    assert date_in_windows(date(2026, 1, 26), windows) is False
+    assert date_in_windows(date(2026, 3, 23), windows) is False
+    with pytest.raises(RetrainError, match="ends before"):
+        parse_real_opener_windows("2026-03-22:2026-01-27")
+
+
+def test_real_opener_subset_stays_inside_the_shared_mask() -> None:
+    split = split_two_seasons(_frame(strict_rows()), date.fromisoformat(CUTOFF))
+    shared = shared_ready_mask(split.validation)
+    windows = parse_real_opener_windows("2026-01-27:2026-03-22")
+    window = real_opener_mask(split.validation, windows)
+    subset = shared & window
+    assert int(subset.sum()) < int(shared.sum())
+    assert int((subset & ~shared).sum()) == 0
+    just_outside = split.validation["date"].astype(str) == "2026-01-16"
+    assert bool(just_outside.any())
+    assert int((subset & just_outside).sum()) == 0
+    unready = split.validation["bdl_game_id"] == 2511
+    assert bool(window.loc[unready].all())
+    assert int(subset.loc[unready].sum()) == 0
 
 
 def test_prop_coverage_note_does_not_ask_for_a_tip_flag() -> None:

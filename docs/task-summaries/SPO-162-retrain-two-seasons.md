@@ -104,6 +104,7 @@ Each break was restored. The suite of 11 tests passed again after the restore.
 | Exact T kept by default | The equal instant was dropped even when `--exclude-props-at-T` was off | `snapshot_visible_at_t(T, T)` was false. The default median became 11 instead of 55.5. |
 | Exclusion drops exact T | The exclude branch was removed | `snapshot_visible_at_t(T, T, exclude_exact_t=True)` stayed true. The exclude assemble returned 55.5 instead of 11. |
 | After T is out | The `<= T` check was skipped | A snapshot one microsecond after T returned true. |
+| Window end is inside | `value <= window.end` changed to `value < window.end` | `date_in_windows` on 2026-03-22 returned false. The reversed-window test failed. |
 
 ## Workflow
 

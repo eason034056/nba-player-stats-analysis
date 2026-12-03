@@ -8,10 +8,12 @@ arm's extra columns are absent on the training rows, and ``fit_arm`` when
 an extra column has a training value. This module does not fit a second
 kind of model.
 
-Five arms share one validation mask: every catalog label is present and
+Six arms share one validation mask: every catalog label is present and
 the last-10 naive exists for every sum market. Prop lines are columns on
 the export only when that export was built with ``--include-prop-lines``.
-This command does not open a database.
+``--real-opener-window`` scores that same mask again on the game dates
+where the data owner says real prop openers exist. This command does not
+open a database.
 
 Run from ``backend/``::
 
@@ -20,6 +22,7 @@ Run from ``backend/``::
         --dataset-placeholder tests/fixtures/spo162/placeholder.json \\
         --dataset-exclude-props-at-t tests/fixtures/spo162/exclude.json \\
         --cutoff 2026-01-15 \\
+        --real-opener-window 2026-01-27:2026-03-22 \\
         --out ../docs/decisions/SPO-162/synthetic_metrics.json \\
         --report ../docs/decisions/SPO-162/synthetic_report.md
 """
@@ -98,6 +101,71 @@ RETRAIN_SEED = 162
 DEFAULT_BOOTSTRAP_DRAWS = 5000
 MIN_VALIDATION_DATES = 8
 PROP_TICKET_THRESHOLD = 0.20
+# Data owner, 2026-12-02. Inclusive game dates. Playoffs are out of scope.
+DEFAULT_REAL_OPENER_START = date(2026, 1, 27)
+DEFAULT_REAL_OPENER_END = date(2026, 3, 22)
+REAL_OPENER_SOURCE = "data owner, 2026-12-02"
+PROP_ARMS = frozenset({"odds", "both", "both_placeholder", "both_exclude_exact_t"})
+
+
+@dataclass(frozen=True, slots=True)
+class DateWindow:
+    """Inclusive game-date window. ``start`` and ``end`` use the split's date column."""
+
+    start: date
+    end: date
+
+
+DEFAULT_REAL_OPENER_WINDOWS = (
+    DateWindow(DEFAULT_REAL_OPENER_START, DEFAULT_REAL_OPENER_END),
+)
+
+
+def parse_real_opener_windows(text: str) -> tuple[DateWindow, ...]:
+    """Parse ``START:END`` windows. Several windows are separated by commas.
+
+    Both ends are inclusive. The dates are calendar dates, the same values
+    the split reads from the ``date`` column.
+
+    Raises:
+        RetrainError: a window is empty, a date is not ``YYYY-MM-DD``, or
+            the end is before the start.
+    """
+    chunks = [part.strip() for part in text.split(",") if part.strip()]
+    if not chunks:
+        raise RetrainError("real-opener window is empty")
+    windows: list[DateWindow] = []
+    for chunk in chunks:
+        if chunk.count(":") != 1:
+            raise RetrainError(
+                f"real-opener window {chunk!r} must be YYYY-MM-DD:YYYY-MM-DD"
+            )
+        start_text, end_text = chunk.split(":")
+        try:
+            start = date.fromisoformat(start_text)
+            end = date.fromisoformat(end_text)
+        except ValueError as exc:
+            raise RetrainError("real-opener window dates must be YYYY-MM-DD") from exc
+        if start > end:
+            raise RetrainError(f"real-opener window {chunk} ends before it starts")
+        windows.append(DateWindow(start, end))
+    return tuple(windows)
+
+
+def date_in_windows(value: date, windows: Sequence[DateWindow]) -> bool:
+    """Return whether one game date falls inside any inclusive window."""
+    return any(window.start <= value <= window.end for window in windows)
+
+
+def real_opener_mask(frame: pd.DataFrame, windows: Sequence[DateWindow]) -> pd.Series:
+    """Return a row mask for game dates inside ``windows``.
+
+    The mask uses the ``date`` column, the same field the split uses.
+    It does not apply the shared scored-row mask. Intersect the two
+    before scoring.
+    """
+    flags = [date_in_windows(as_date(value), windows) for value in frame["date"].tolist()]
+    return pd.Series(flags, index=frame.index, dtype=bool)
 # A CI that clears 0 by less than this is a tie. It is floating-point dust,
 # not a real gap in MAE or Brier.
 CI_TIE_ABS = 1e-9
@@ -728,6 +796,8 @@ def choose_baseline(
     ineligible_reason: Mapping[str, str],
     cluster_count: int,
     min_validation_dates: int = MIN_VALIDATION_DATES,
+    subset_comparisons: Mapping[str, Mapping[str, Mapping[str, object]]] | None = None,
+    subset_dates: int | None = None,
 ) -> dict[str, object]:
     """Pick the baseline from intervals that were defined before the run.
 
@@ -737,26 +807,52 @@ def choose_baseline(
     neither binary market's CI starts above ``CI_TIE_ABS``. A tie, including
     a gap smaller than that dust, is not a win.
 
+    ``injury`` is judged on the full validation intervals. ``odds``,
+    ``both``, ``both_placeholder``, and ``both_exclude_exact_t`` are judged
+    on ``subset_comparisons``, the real-opener window. That subset is the
+    primary evidence. The full-validation intervals for those arms are
+    secondary, because prop stamps outside the window are vendor
+    placeholders. When ``subset_dates`` is below ``min_validation_dates``,
+    those four arms are not measurable and cannot win or open a ticket.
+
     Candidates are considered from simpler to wider: injury, then odds,
     then both. A wider arm replaces the current winner only when it beats
-    that winner on the same rule. ``both_placeholder`` is never the
-    baseline. If it beats ``both``, the result says a follow-up ticket is
-    needed and the flag stays off. ``both_exclude_exact_t`` is also never
-    the baseline. If it beats ``both``, the exactly-T exclusion needs a
-    ticket and that flag stays off.
+    that winner on its own evidence. ``both_placeholder`` is never the
+    baseline. ``both_exclude_exact_t`` is never the baseline. A gain for
+    either one is read from the subset, and only when the subset is
+    measurable. The flags stay off.
 
-    Fewer than ``min_validation_dates`` distinct validation dates keeps the
-    box-score arm even when an arm would otherwise win.
+    Fewer than ``min_validation_dates`` distinct full-validation dates keeps
+    the box-score arm even when an arm would otherwise win.
+
+    ``subset_comparisons`` and ``subset_dates`` default to the full
+    validation, so a caller that has not split a window still runs the
+    same interval arithmetic.
 
     Returns:
         The decision dict. ``code`` is ``keep_box_score``,
         ``baseline_injury``, ``baseline_odds``, or ``baseline_both``.
     """
+    subset = comparisons if subset_comparisons is None else subset_comparisons
+    opener_dates = cluster_count if subset_dates is None else subset_dates
+    props_measurable = opener_dates >= min_validation_dates
+
+    def _table(name: str) -> Mapping[str, Mapping[str, object]] | None:
+        if name in PROP_ARMS:
+            if not props_measurable or name not in subset:
+                return None
+            return subset[name]
+        if name not in comparisons:
+            return None
+        return comparisons[name]
+
     candidates: list[str] = []
     for name in CANDIDATE_ORDER:
         if not eligible.get(name, False):
             continue
-        markets = comparisons[name]
+        markets = _table(name)
+        if markets is None:
+            continue
         if _beats(markets, "versus_naive") and _beats(markets, "versus_box_score"):
             candidates.append(name)
     winner: str | None = None
@@ -764,15 +860,17 @@ def choose_baseline(
     if candidates:
         winner = candidates[0]
         for name in candidates[1:]:
-            if _beats(comparisons[name], f"versus_{winner}"):
+            markets = _table(name)
+            if markets is not None and _beats(markets, f"versus_{winner}"):
                 replaced.append(f"{name} beat {winner}")
                 winner = name
     placeholder_gain = False
-    if "both_placeholder" in comparisons and eligible.get("both_placeholder", False):
-        placeholder_gain = _beats(comparisons["both_placeholder"], "versus_both")
     exclude_gain = False
-    if "both_exclude_exact_t" in comparisons and eligible.get("both_exclude_exact_t", False):
-        exclude_gain = _beats(comparisons["both_exclude_exact_t"], "versus_both")
+    if props_measurable:
+        if "both_placeholder" in subset and eligible.get("both_placeholder", False):
+            placeholder_gain = _beats(subset["both_placeholder"], "versus_both")
+        if "both_exclude_exact_t" in subset and eligible.get("both_exclude_exact_t", False):
+            exclude_gain = _beats(subset["both_exclude_exact_t"], "versus_both")
     too_few_dates = cluster_count < min_validation_dates
     would = winner if winner is not None else "box_score"
     if too_few_dates or winner is None:
@@ -792,6 +890,8 @@ def choose_baseline(
         placeholder_gain=placeholder_gain,
         exclude_gain=exclude_gain,
         replaced=replaced,
+        props_measurable=props_measurable,
+        subset_dates=opener_dates,
     )
     return {
         "code": code,
@@ -807,6 +907,10 @@ def choose_baseline(
         "min_validation_dates": min_validation_dates,
         "validation_dates": cluster_count,
         "too_few_validation_dates": too_few_dates,
+        "real_opener_game_dates": opener_dates,
+        "props_measurable": props_measurable,
+        "prop_evidence": "real_opener_subset" if props_measurable else "not_measurable",
+        "full_validation_prop_results": "secondary",
         "eligible": {name: bool(eligible.get(name, False)) for name in (
             "box_score",
             "injury",
@@ -832,20 +936,33 @@ def _decision_text(
     placeholder_gain: bool,
     exclude_gain: bool,
     replaced: Sequence[str],
+    props_measurable: bool,
+    subset_dates: int,
 ) -> str:
     placeholder = (
-        " The placeholder arm beat the both arm. That can be a late line. "
+        " The placeholder arm beat the both arm on the real-opener subset. "
         "The flag stays off. A follow-up ticket has to separate a real open time from a tip stamp."
         if placeholder_gain
         else " The placeholder arm is not the baseline. The flag stays off."
     )
     excluded = (
-        " The exactly-T exclusion beat the both arm. Those stamps are unverified. "
-        "--exclude-props-at-T stays off until a follow-up ticket checks them."
+        " The exactly-T exclusion beat the both arm on the real-opener subset. "
+        "The flag stays off until a follow-up ticket accepts that cut."
         if exclude_gain
         else " The exactly-T exclusion is not the baseline. That flag stays off."
     )
-    placeholder = placeholder + excluded
+    if props_measurable:
+        props = (
+            " Prop arms use the real-opener subset as the primary evidence. "
+            "Full-validation results on placeholder-stamped props are secondary."
+        )
+    else:
+        props = (
+            f" Prop arms are not measurable. The real-opener window has {subset_dates} "
+            f"game dates and the rule needs at least {min_validation_dates}. "
+            "Full-validation results on placeholder-stamped props are secondary."
+        )
+    placeholder = placeholder + excluded + props
     if too_few_dates and winner is not None:
         return (
             f"Keep the box-score arm. The {winner} arm would have won on the intervals, "
@@ -1038,6 +1155,173 @@ def _path_text(path: Path | None) -> str | None:
     return redact_secrets(str(path))
 
 
+def _window_coverage(
+    frame: pd.DataFrame,
+    windows: Sequence[DateWindow],
+    season: int | None = None,
+) -> dict[str, dict[str, object]]:
+    """Prop and odds coverage inside the windows and outside them.
+
+    The rows are regular-season pregame rows. ``season`` limits the count
+    to one season number. A game on the first or last window date is inside.
+    """
+    regular = _regular_pregame(frame, season)
+    if regular.empty:
+        empty = _coverage_block(regular)
+        return {"inside": empty, "outside": empty}
+    mask = real_opener_mask(regular, windows)
+    inside = regular.loc[mask].reset_index(drop=True)
+    outside = regular.loc[~mask].reset_index(drop=True)
+    return {"inside": _coverage_block(inside), "outside": _coverage_block(outside)}
+
+
+def _real_opener_section(
+    windows: Sequence[DateWindow],
+    *,
+    rows: int,
+    game_dates: int,
+    markets: Mapping[str, object],
+    inside_regular: Mapping[str, object],
+    inside_2025: Mapping[str, object],
+) -> dict[str, object]:
+    """Aggregate real-opener block. It has no per-row arrays."""
+    return {
+        "role": (
+            "Primary evidence for odds, both, both_placeholder, and "
+            "both_exclude_exact_t. box_score and injury stay on the full validation."
+        ),
+        "full_validation_role": "Secondary for the prop-dependent arms.",
+        "windows": [
+            {"start": window.start.isoformat(), "end": window.end.isoformat(), "inclusive": True}
+            for window in windows
+        ],
+        "source": REAL_OPENER_SOURCE,
+        "date_field": "date",
+        "rows": rows,
+        "game_dates": game_dates,
+        "props_measurable": game_dates >= MIN_VALIDATION_DATES,
+        "status": "scored" if rows else "empty",
+        "markets": markets,
+        "prop_line_coverage": {
+            "regular_pregame": inside_regular,
+            "season_2025_regular_pregame": inside_2025,
+        },
+    }
+
+
+def _evaluate_rows(
+    frames: Mapping[str, pd.DataFrame],
+    trains: Mapping[str, pd.DataFrame],
+    specs: Sequence[Arm],
+    fitted_by_arm: Mapping[str, FittedBaseline],
+    strict_train: pd.DataFrame,
+    split_name: str,
+    draws: int,
+    seed: int,
+) -> tuple[dict[str, dict[str, dict[str, object]]], dict[str, dict[str, object]], int]:
+    """Score already fitted arms on one shared row set and bootstrap the gaps.
+
+    ``frames`` are the same player-games in the same order. ``trains`` are
+    the full training frames, not a slice of the rows being scored.
+    """
+    scored_frame = frames["strict"]
+    if scored_frame.empty:
+        raise RetrainError("bootstrap needs at least one scored row")
+    markets_by_arm: dict[str, dict[str, dict[str, object]]] = {}
+    errors_by_arm: dict[str, dict[str, np.ndarray]] = {}
+    for arm in specs:
+        frame = frames[arm.dataset]
+        scored, predicted = _score_predictions(
+            frame,
+            fitted_by_arm[arm.name],
+            arm.feature_columns,
+            trains[arm.dataset],
+            arm.name,
+            split_name,
+        )
+        markets_by_arm[arm.name] = scored
+        errors_by_arm[arm.name] = {
+            market: _per_row_error(frame, market, predicted[market]) for market in _MARKETS
+        }
+    naive_markets, naive_predicted = _score_naive(scored_frame, strict_train, split_name)
+    naive_errors = {
+        market: _per_row_error(scored_frame, market, naive_predicted[market]) for market in _MARKETS
+    }
+    assert_shared_row_mask(
+        {arm.name: row_keys(frames[arm.dataset]) for arm in specs}
+        | {"naive_last10": row_keys(scored_frame)}
+    )
+    comparisons: dict[str, dict[str, dict[str, object]]] = {arm.name: {} for arm in specs}
+    market_payload: dict[str, dict[str, object]] = {}
+    pairs = (
+        ("odds", "injury"),
+        ("both", "injury"),
+        ("both", "odds"),
+        ("both_placeholder", "both"),
+        ("both_exclude_exact_t", "both"),
+    )
+    row_dates = [as_date(value) for value in scored_frame["date"].tolist()]
+    cluster_count: int | None = None
+    for market in _MARKETS:
+        market_payload[market] = {
+            "metric": "mae" if market in SUM_MARKETS else "brier",
+            "naive_last10": naive_markets[market],
+        }
+        for arm in specs:
+            versus_naive = date_cluster_bootstrap_delta(
+                row_dates,
+                errors_by_arm[arm.name][market],
+                naive_errors[market],
+                draws=draws,
+                seed=seed,
+            )
+            versus_box = date_cluster_bootstrap_delta(
+                row_dates,
+                errors_by_arm[arm.name][market],
+                errors_by_arm["box_score"][market],
+                draws=draws,
+                seed=seed,
+            )
+            if cluster_count is None:
+                cluster_count = int(versus_naive["cluster_count"])
+            elif int(versus_naive["cluster_count"]) != cluster_count:
+                raise RetrainError("bootstrap cluster counts differ across markets")
+            arm_value = _metric_value(markets_by_arm[arm.name][market], market)
+            _check_gap(market, versus_naive["point"], arm_value, _metric_value(naive_markets[market], market))
+            _check_gap(
+                market,
+                versus_box["point"],
+                arm_value,
+                _metric_value(markets_by_arm["box_score"][market], market),
+            )
+            comparisons[arm.name][market] = {
+                "versus_naive": versus_naive,
+                "versus_box_score": versus_box,
+            }
+            market_payload[market][arm.name] = markets_by_arm[arm.name][market]
+            market_payload[market][f"{arm.name}_minus_naive"] = versus_naive
+            market_payload[market][f"{arm.name}_minus_box_score"] = versus_box
+        for left_name, right_name in pairs:
+            versus = date_cluster_bootstrap_delta(
+                row_dates,
+                errors_by_arm[left_name][market],
+                errors_by_arm[right_name][market],
+                draws=draws,
+                seed=seed,
+            )
+            _check_gap(
+                market,
+                versus["point"],
+                _metric_value(markets_by_arm[left_name][market], market),
+                _metric_value(markets_by_arm[right_name][market], market),
+            )
+            comparisons[left_name][market][f"versus_{right_name}"] = versus
+            market_payload[market][f"{left_name}_minus_{right_name}"] = versus
+    if cluster_count is None:
+        raise RetrainError("bootstrap did not run")
+    return comparisons, market_payload, cluster_count
+
+
 def run_retrain(
     strict: pd.DataFrame,
     placeholder: pd.DataFrame,
@@ -1054,6 +1338,7 @@ def run_retrain(
     placeholder_path: Path | None = None,
     exclude_path: Path | None = None,
     injury_path: Path | None = None,
+    real_opener_windows: Sequence[DateWindow] | None = None,
 ) -> dict[str, object]:
     """Fit the six arms and return aggregate metrics.
 
@@ -1101,7 +1386,6 @@ def run_retrain(
     if any(season >= EXCLUDED_SEASON for season in train_seasons + scored_seasons):
         raise RetrainError("season 2026-27 was used for training or selection")
     split_name = f"validation_after_{cutoff.isoformat()}"
-    dates = [as_date(value) for value in strict_scored["date"].tolist()]
     specs = arm_specs()
     frames = {
         "strict": strict_scored,
@@ -1115,96 +1399,47 @@ def run_retrain(
     }
     fitted_by_arm: dict[str, FittedBaseline] = {}
     trainer_by_arm: dict[str, str] = {}
-    markets_by_arm: dict[str, dict[str, dict[str, object]]] = {}
-    errors_by_arm: dict[str, dict[str, np.ndarray]] = {}
     for arm in specs:
-        frame = frames[arm.dataset]
-        train = trains[arm.dataset]
-        fitted, trainer = fit_arm_models(train, arm.feature_columns, seed)
-        scored, predicted = _score_predictions(
-            frame, fitted, arm.feature_columns, train, arm.name, split_name
-        )
+        fitted, trainer = fit_arm_models(trains[arm.dataset], arm.feature_columns, seed)
         fitted_by_arm[arm.name] = fitted
         trainer_by_arm[arm.name] = trainer
-        markets_by_arm[arm.name] = scored
-        errors_by_arm[arm.name] = {
-            market: _per_row_error(frame, market, predicted[market]) for market in _MARKETS
-        }
-    naive_markets, naive_predicted = _score_naive(strict_scored, strict_split.train, split_name)
-    naive_errors = {
-        market: _per_row_error(strict_scored, market, naive_predicted[market]) for market in _MARKETS
-    }
-    assert_shared_row_mask(
-        {arm.name: row_keys(frames[arm.dataset]) for arm in specs}
-        | {"naive_last10": row_keys(strict_scored)}
+    comparisons, market_payload, cluster_count = _evaluate_rows(
+        frames,
+        trains,
+        specs,
+        fitted_by_arm,
+        strict_split.train,
+        split_name,
+        draws,
+        seed,
     )
-    comparisons: dict[str, dict[str, dict[str, object]]] = {arm.name: {} for arm in specs}
-    market_payload: dict[str, dict[str, object]] = {}
-    pairs = (
-        ("odds", "injury"),
-        ("both", "injury"),
-        ("both", "odds"),
-        ("both_placeholder", "both"),
-        ("both_exclude_exact_t", "both"),
-    )
-    cluster_count: int | None = None
-    for market in _MARKETS:
-        market_payload[market] = {
-            "metric": "mae" if market in SUM_MARKETS else "brier",
-            "naive_last10": naive_markets[market],
+    windows = tuple(DEFAULT_REAL_OPENER_WINDOWS if real_opener_windows is None else real_opener_windows)
+    opener_flags = real_opener_mask(strict_scored, windows)
+    subset_rows = int(opener_flags.sum())
+    if subset_rows:
+        positions = np.flatnonzero(opener_flags.to_numpy())
+        sliced = {
+            name: frame.iloc[positions].reset_index(drop=True)
+            for name, frame in frames.items()
         }
-        for arm in specs:
-            versus_naive = date_cluster_bootstrap_delta(
-                dates,
-                errors_by_arm[arm.name][market],
-                naive_errors[market],
-                draws=draws,
-                seed=seed,
-            )
-            versus_box = date_cluster_bootstrap_delta(
-                dates,
-                errors_by_arm[arm.name][market],
-                errors_by_arm["box_score"][market],
-                draws=draws,
-                seed=seed,
-            )
-            if cluster_count is None:
-                cluster_count = int(versus_naive["cluster_count"])
-            elif int(versus_naive["cluster_count"]) != cluster_count:
-                raise RetrainError("bootstrap cluster counts differ across markets")
-            arm_value = _metric_value(markets_by_arm[arm.name][market], market)
-            _check_gap(market, versus_naive["point"], arm_value, _metric_value(naive_markets[market], market))
-            _check_gap(
-                market,
-                versus_box["point"],
-                arm_value,
-                _metric_value(markets_by_arm["box_score"][market], market),
-            )
-            comparisons[arm.name][market] = {
-                "versus_naive": versus_naive,
-                "versus_box_score": versus_box,
-            }
-            market_payload[market][arm.name] = markets_by_arm[arm.name][market]
-            market_payload[market][f"{arm.name}_minus_naive"] = versus_naive
-            market_payload[market][f"{arm.name}_minus_box_score"] = versus_box
-        for left_name, right_name in pairs:
-            versus = date_cluster_bootstrap_delta(
-                dates,
-                errors_by_arm[left_name][market],
-                errors_by_arm[right_name][market],
-                draws=draws,
-                seed=seed,
-            )
-            _check_gap(
-                market,
-                versus["point"],
-                _metric_value(markets_by_arm[left_name][market], market),
-                _metric_value(markets_by_arm[right_name][market], market),
-            )
-            comparisons[left_name][market][f"versus_{right_name}"] = versus
-            market_payload[market][f"{left_name}_minus_{right_name}"] = versus
-    if cluster_count is None:
-        raise RetrainError("bootstrap did not run")
+        shared_keys = set(row_keys(strict_scored))
+        subset_keys = row_keys(sliced["strict"])
+        if not set(subset_keys).issubset(shared_keys):
+            raise RetrainError("real-opener rows are not a subset of the shared mask")
+        subset_comparisons, subset_markets, subset_dates = _evaluate_rows(
+            sliced,
+            trains,
+            specs,
+            fitted_by_arm,
+            strict_split.train,
+            f"{split_name}_real_opener",
+            draws,
+            seed,
+        )
+    else:
+        subset_comparisons = {}
+        subset_markets = {}
+        subset_dates = 0
     strict_scored_coverage = _coverage_block(strict_scored)
     placeholder_scored_coverage = _coverage_block(placeholder_scored)
     exclude_scored_coverage = _coverage_block(exclude_scored)
@@ -1225,6 +1460,8 @@ def run_retrain(
         eligible=eligible,
         ineligible_reason=reasons,
         cluster_count=cluster_count,
+        subset_comparisons=subset_comparisons,
+        subset_dates=subset_dates,
     )
     by_season = {
         "strict": {
@@ -1342,6 +1579,14 @@ def run_retrain(
         },
         "prop_lines": prop_coverage_note(prop_share_value, exclude_share_value),
         "markets": market_payload,
+        "real_opener_subset": _real_opener_section(
+            windows,
+            rows=subset_rows,
+            game_dates=subset_dates,
+            markets=subset_markets,
+            inside_regular=_window_coverage(strict, windows),
+            inside_2025=_window_coverage(strict, windows, season=2025),
+        ),
     }
 
 
@@ -1404,9 +1649,53 @@ def render_report(payload: Mapping[str, object]) -> str:
                     f"prop-line share {block['prop_line_share']}."
                 )
         lines.append("")
+    subset = payload.get("real_opener_subset")
+    if isinstance(subset, dict):
+        windows = subset.get("windows")
+        window_text = ""
+        if isinstance(windows, list):
+            window_text = ", ".join(
+                f"{item['start']}..{item['end']}" for item in windows if isinstance(item, dict)
+            )
+        lines.append(
+            f"Real-opener subset ({subset.get('source')}): {window_text}. "
+            f"Rows {subset.get('rows')}. Game dates {subset.get('game_dates')}. "
+            f"Prop arms: {subset.get('props_measurable') and 'measurable' or 'not measurable'}."
+        )
+        coverage_block = subset.get("prop_line_coverage")
+        if isinstance(coverage_block, dict):
+            for label, seasons in (
+                ("regular pregame", coverage_block.get("regular_pregame")),
+                ("2025-26 regular pregame", coverage_block.get("season_2025_regular_pregame")),
+            ):
+                if not isinstance(seasons, dict):
+                    continue
+                inside = seasons.get("inside")
+                outside = seasons.get("outside")
+                if isinstance(inside, dict) and isinstance(outside, dict):
+                    lines.append(
+                        f"- Prop-line share, {label}: inside {inside.get('prop_line_share')} "
+                        f"({inside.get('rows')} rows), outside {outside.get('prop_line_share')} "
+                        f"({outside.get('rows')} rows)."
+                    )
+        lines.append("")
+        lines.append("Real-opener subset metrics. Primary evidence for prop arms.")
+        lines.extend(_market_lines(subset.get("markets")))
+        lines.append("")
     markets = payload["markets"]
+    lines.append("Full validation. Secondary evidence for prop arms.")
     if not isinstance(markets, dict):
         raise RetrainError("markets are missing")
+    lines.extend(_market_lines(markets))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _market_lines(markets: object) -> list[str]:
+    """One Markdown line per market. The block is summary stats."""
+    if not isinstance(markets, dict):
+        return []
+    lines: list[str] = []
     for market, block in markets.items():
         if not isinstance(block, dict):
             continue
@@ -1443,8 +1732,7 @@ def render_report(payload: Mapping[str, object]) -> str:
                 )
             parts.append(f"{arm_name} {arm_block.get(metric)}{extra}{interval}")
         lines.append("; ".join(parts) + ".")
-    lines.append("")
-    return "\n".join(lines)
+    return lines
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1452,7 +1740,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.ml.retrain_two_seasons",
         description=(
-            "Compare five feature arms on one time-ordered split of 2024-25 and 2025-26. "
+            "Compare six feature arms on one time-ordered split of 2024-25 and 2025-26. "
             "The command reads dataset files. It does not open a database."
         ),
     )
@@ -1489,6 +1777,19 @@ def build_parser() -> argparse.ArgumentParser:
             f"Default: {DEFAULT_CUTOFF.isoformat()}."
         ),
     )
+    parser.add_argument(
+        "--real-opener-window",
+        default=(
+            f"{DEFAULT_REAL_OPENER_START.isoformat()}:{DEFAULT_REAL_OPENER_END.isoformat()}"
+        ),
+        help=(
+            "Inclusive game-date windows START:END, comma-separated. "
+            "The dates use the same date column as the split. "
+            f"Default: {DEFAULT_REAL_OPENER_START.isoformat()}:"
+            f"{DEFAULT_REAL_OPENER_END.isoformat()}. "
+            f"Source: {REAL_OPENER_SOURCE}. Playoffs are out of scope."
+        ),
+    )
     parser.add_argument("--out", required=True, type=Path, help="Aggregate JSON path.")
     parser.add_argument("--report", required=True, type=Path, help="Aggregate Markdown path.")
     parser.add_argument("--seed", type=int, default=RETRAIN_SEED, help="Model seed and bootstrap seed. Default: 162.")
@@ -1522,6 +1823,7 @@ def main(argv: list[str] | None = None) -> int:
     invocation = list(sys.argv[1:]) if argv is None else list(argv)
     try:
         cutoff, cutoff_source = _cutoff(args.cutoff)
+        windows = parse_real_opener_windows(args.real_opener_window)
         injury = load_dataset(args.dataset_injury) if args.dataset_injury is not None else None
         payload = run_retrain(
             load_dataset(args.dataset),
@@ -1538,6 +1840,7 @@ def main(argv: list[str] | None = None) -> int:
             placeholder_path=args.dataset_placeholder,
             exclude_path=args.dataset_exclude_props_at_t,
             injury_path=args.dataset_injury,
+            real_opener_windows=windows,
         )
         write_metrics(payload, args.out)
         args.report.parent.mkdir(parents=True, exist_ok=True)

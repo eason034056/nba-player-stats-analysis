@@ -12,13 +12,14 @@ DATABASE_URL="" python -m app.ml.retrain_two_seasons \
   --dataset-placeholder tests/fixtures/spo162/placeholder.json \
   --dataset-exclude-props-at-t tests/fixtures/spo162/exclude.json \
   --cutoff 2026-01-15 \
+  --real-opener-window 2026-01-27:2026-03-22 \
   --bootstrap-draws 5000 \
   --seed 162 \
   --out ../docs/decisions/SPO-162/synthetic_metrics.json \
   --report ../docs/decisions/SPO-162/synthetic_report.md
 ```
 
-The run used scikit-learn 1.9.1. It did not query a database. `code_version` is `3f838b4`. Recommendation: `keep_box_score`. The printed sentence also says the exactly-T exclusion is not the baseline and that flag stays off. Train rows 6. Validation rows 5. Shared scored rows 4. Train dates end 2026-01-15. Validation dates start 2026-01-16. Validation game dates: 2, which is below the gate of 8.
+The run used scikit-learn 1.9.1. It did not query a database. Recommendation: `keep_box_score`. The printed sentence says the exactly-T exclusion is not the baseline and that prop arms are not measurable. Train rows 6. Validation rows 5. Shared scored rows 4. Train dates end 2026-01-15. Validation dates start 2026-01-16. Validation game dates: 2, which is below the gate of 8. The default real-opener window keeps 2 of those scored rows, on 1 game date (2026-02-01). Points MAE on that subset is still 10. `synthetic_metrics.json` holds summary stats (counts, MAE, pinball, Brier, calibration bins, and interval endpoints). It does not store bootstrap draws or per-row arrays.
 
 Every sum-market interval against the naive mean and against the box-score arm is 0. A tie is not a win. Triple-double Brier differs from the naive rate by about 1e-17. That is floating-point dust. The rule treats a gap smaller than 1e-9 as a tie.
 
@@ -62,6 +63,7 @@ DATABASE_URL="" python -m app.ml.retrain_two_seasons \
   --dataset-placeholder <local-placeholder.parquet> \
   --dataset-exclude-props-at-t <local-exclude.parquet> \
   --cutoff 2026-01-15 \
+  --real-opener-window 2026-01-27:2026-03-22 \
   --out <local-metrics.json> \
   --report <local-report.md>
 ```

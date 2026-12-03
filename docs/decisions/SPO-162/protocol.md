@@ -69,13 +69,21 @@ Coverage, per arm and per season (2024-25 and 2025-26 regular-season pregame row
 
 - Injury share: any non-missing official injury value.
 - Game-odds share: any non-missing opening spread, total, or implied points. A zero book count is not a game-odds value.
-- Prop-line share: any non-null `prop_line_<market>`. Reported twice per season: the default export (`snapshot_at <= T`) and the exclude-exact-T export.
+- Prop-line share: any non-null `prop_line_<market>`. Reported twice per season: the default export (`snapshot_at <= T`) and the exclude-exact-T export. Also reported inside and outside the real-opener window, for all regular-season pregame rows and for 2025-26 alone.
+
+## Real-opener window
+
+`--real-opener-window` defaults to `2026-01-27:2026-03-22`. Both ends are inclusive. The dates are the `date` column, the same calendar dates the split uses. Several windows can be comma-separated. A window that ends before it starts raises.
+
+The data owner, on 2026-12-02, said real prop openers exist only for regular-season games dated 2026-01-27 through 2026-03-22. Playoff games dated 2026-06-03 through 2026-06-13 also have real openers and are out of scope. Every other prop stamp in 2024-25 and 2025-26 is the vendor placeholder `opened_at` (tip minus 3 hours): first seen by T, not a real opener.
+
+The command still scores the full shared validation mask. It also scores every arm on the shared-mask rows whose game date is inside the window. That block has its own row count, game-date count, MAE, pinball, Brier, and paired date-cluster bootstrap (5000 draws, seed 162). The JSON key is `real_opener_subset`.
 
 ## Bootstrap
 
 Paired date-cluster bootstrap from `ablation_openers.date_cluster_bootstrap_delta`. Rows that share a game date are one cluster. 5000 draws. Seed 162 for the models and for every interval. The same seed restarts the random generator on each call. The point is the full-sample mean of (left error minus right error). The 95% interval is the 2.5 and 97.5 percentiles (`numpy` linear). A negative number means the first arm has lower error. One cluster makes the interval equal the point.
 
-Each arm is compared with the naive last-10 mean and with `box_score`. Extra pairs: odds vs injury, both vs injury, both vs odds, both_placeholder vs both, both_exclude_exact_t vs both.
+Each arm is compared with the naive last-10 mean and with `box_score` on the full validation and again on the real-opener subset. Extra pairs, on both sets: odds vs injury, both vs injury, both vs odds, both_placeholder vs both, both_exclude_exact_t vs both.
 
 ## Recommendation rule
 
@@ -86,9 +94,13 @@ Delta is arm error minus the reference. Negative means the arm is better.
 - An arm beats a reference when every sum market's 95% CI ends below `-1e-9`, and neither binary market's CI starts above `1e-9`.
 - Touching 0 is not a win. A gap smaller than `1e-9` is floating-point dust and is a tie.
 - The arm must beat both the naive last-10 mean and `box_score`.
-- Candidates, simpler first: `injury`, `odds`, `both`. A wider arm replaces the current winner only when it beats that winner on the same rule.
-- `both_placeholder` is never the baseline. If it beats `both`, set `placeholder_gain_needs_ticket` and leave the flag off.
-- `both_exclude_exact_t` is never the baseline. If it beats `both`, set `exclude_exact_t_needs_ticket` and leave `--exclude-props-at-T` off. Exactly-T stamps are unverified.
+- `box_score` and `injury` are judged on the full shared validation mask.
+- `odds`, `both`, `both_placeholder`, and `both_exclude_exact_t` are judged on the real-opener subset. That subset is the primary evidence. Full-validation results on placeholder-stamped props are secondary.
+- If the subset has fewer than 8 game dates, those four arms are not measurable. They cannot become the baseline, and a full-validation gain does not open a ticket.
+- If the subset has at least 8 dates, a prop arm beats a reference on the subset intervals. `odds` and `both` may become the baseline. A wider prop arm replaces a simpler winner on the subset intervals.
+- Candidates, simpler first: `injury`, `odds`, `both`.
+- `both_placeholder` is never the baseline. If it beats `both` on a measurable subset, set `placeholder_gain_needs_ticket` and leave the flag off.
+- `both_exclude_exact_t` is never the baseline. If it beats `both` on a measurable subset, set `exclude_exact_t_needs_ticket` and leave `--exclude-props-at-T` off. Exactly-T stamps are confirmed vendor placeholders.
 - `box_score` is always eligible. An arm whose extra columns were all dropped on the training rows is not eligible. Injury coverage of 0 on the scored rows makes `injury` and `both` ineligible. The odds arm is ineligible when scored rows have no game-odds value and no prop line.
 - Codes: `keep_box_score`, `baseline_injury`, `baseline_odds`, `baseline_both`. Never `baseline_both_placeholder` or `baseline_both_exclude_exact_t`.
 - Fewer than 8 validation dates forces `keep_box_score`. `would_have_selected` still names the arm that cleared the intervals.
@@ -97,7 +109,7 @@ Delta is arm error minus the reference. Negative means the arm is better.
 
 A prop version of the placeholder flag is not the follow-up. Measured prop openers are stamped at T, not at tip. The JSON field `tip_admission_worth_a_ticket` stays false.
 
-`exact_t_is_load_bearing` is true when the 2025-26 default share is at least 0.20 and the exclude-exact-T share is below 0.20. That means the unverified exactly-T stamp carries most of the column. The flag still stays off.
+`exact_t_is_load_bearing` is true when the 2025-26 default share is at least 0.20 and the exclude-exact-T share is below 0.20. That means the confirmed placeholder stamp carries most of the column. The flag still stays off. The real-opener window is the scoring cut for prop arms.
 
 ## Hyperparameters
 
