@@ -537,7 +537,10 @@ def test_unmatched_name_rate_alert_is_a_stub(caplog: pytest.LogCaptureFixture) -
     ingest = (ROOT / "backend/app/services/injury_report_ingest.py").read_text(
         encoding="utf-8"
     )
-    assert "ingest_report(conn, item, dry_run=False)" in ingest
+    fetch = ingest.split("async def ingest_fetch_results", 1)[1]
+    fetch = fetch.split("\nasync def ", 1)[0]
+    assert "catalog_from_database" in fetch
+    assert "catalog=catalog" in fetch
 
 
 @pytest.mark.asyncio

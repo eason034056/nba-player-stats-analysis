@@ -78,6 +78,64 @@ WHERE id = $1
   AND match_method IS NULL
 """
 
+# Every named row, including ones that already have a method. The season
+# comes from the game when the row resolved one. ``held`` is not rewritten.
+_ALL_NAMED_ROWS = """
+SELECT r.id, r.game_date, r.bdl_game_id, r.bdl_team_id,
+       r.player_raw, r.reason, r.category,
+       r.bdl_player_id, r.match_method, g.season
+FROM nba_injury_report_rows r
+LEFT JOIN games g
+  ON g.league = r.league AND g.bdl_game_id = r.bdl_game_id
+WHERE r.league = $1
+  AND r.player_raw <> ''
+ORDER BY r.id
+"""
+
+# Only the two match columns. A held row and an unchanged row match no
+# row, so RETURNING is empty and the second run writes nothing.
+_REMATCH_ROW = """
+UPDATE nba_injury_report_rows
+SET bdl_player_id = $2,
+    match_method = $3
+WHERE id = $1
+  AND match_method IS DISTINCT FROM 'held'
+  AND (
+      bdl_player_id IS DISTINCT FROM $2
+      OR match_method IS DISTINCT FROM $3
+  )
+RETURNING 1
+"""
+
+# QA rows keep this method. Re-ingest already leaves it alone.
+_HELD = "held"
+
+
+@dataclass(frozen=True)
+class RematchCount:
+    """How many rows in one season carry one ``match_method`` after a re-match.
+
+    ``season`` is the game's season start year, or the season implied by
+    ``game_date`` when the row has no game. ``rows`` is a count.
+    """
+
+    season: int
+    match_method: str
+    rows: int
+
+
+@dataclass(frozen=True)
+class RematchReport:
+    """What one re-match pass did.
+
+    ``updated`` is how many injury rows changed ``bdl_player_id`` or
+    ``match_method``. A dry run and a second run both report 0.
+    ``counts`` is the method each named row would have after the pass.
+    """
+
+    updated: int
+    counts: tuple[RematchCount, ...]
+
 
 @dataclass(frozen=True)
 class UnmatchedName:
@@ -230,6 +288,113 @@ def season_start_year(game_date: date) -> int:
     if game_date.month >= 10:
         return game_date.year
     return game_date.year - 1
+
+
+def format_rematch_counts(counts: tuple[RematchCount, ...]) -> str:
+    """One line per season, methods in name order. The text has no player name.
+
+    An empty ``counts`` is the line ``rows=0``. A season is printed as
+    ``2024-25``, then ``method=rows`` pairs separated by spaces.
+    """
+    if not counts:
+        return "rows=0"
+    grouped: dict[int, list[RematchCount]] = {}
+    for item in counts:
+        grouped.setdefault(item.season, []).append(item)
+    lines: list[str] = []
+    for season in sorted(grouped):
+        parts = [
+            f"{item.match_method}={item.rows}"
+            for item in sorted(grouped[season], key=lambda item: item.match_method)
+        ]
+        label = f"{season}-{(season + 1) % 100:02d}"
+        lines.append(f"{label} {' '.join(parts)}")
+    return "\n".join(lines)
+
+
+async def rematch_injury_rows(
+    conn: asyncpg.Connection,
+    *,
+    league: str,
+    catalog: PlayerCatalog,
+    dry_run: bool = False,
+) -> RematchReport:
+    """Set ``bdl_player_id`` and ``match_method`` on rows that are already stored.
+
+    ``rematch_injury_rows`` reads every named injury row for ``league``.
+    A row whose ``match_method`` is ``held`` is counted and not updated.
+    Any other row is matched again. ``dry_run`` true does not update and
+    does not insert into ``players``. A second call updates nothing,
+    because the stored values already equal the decisions.
+
+    Args:
+        conn: An open connection. The caller owns it.
+        league: ``nba``.
+        catalog: The BDL name list for this pass. Built once by the caller.
+        dry_run: When true, return the counts and write nothing.
+
+    Returns:
+        How many injury rows changed, and the method counts by season.
+    """
+    rows = await conn.fetch(_ALL_NAMED_ROWS, league)
+    by_id = {player.bdl_player_id: player for player in catalog.players}
+    tallies: dict[tuple[int, str], int] = {}
+    pending: list[tuple[int, int | None, str]] = []
+    for row in rows:
+        if row["season"] is None:
+            season = season_start_year(row["game_date"])
+        else:
+            season = int(row["season"])
+        if row["match_method"] == _HELD:
+            tallies[(season, _HELD)] = tallies.get((season, _HELD), 0) + 1
+            continue
+        decision = match_report_name(
+            row["player_raw"],
+            team_id=row["bdl_team_id"],
+            season=season,
+            catalog=catalog,
+            g_league=is_g_league(row["reason"], row["category"]),
+        )
+        method = decision.match_method
+        tallies[(season, method)] = tallies.get((season, method), 0) + 1
+        if (
+            row["bdl_player_id"] != decision.bdl_player_id
+            or row["match_method"] != method
+        ):
+            pending.append((row["id"], decision.bdl_player_id, method))
+    updated = 0
+    if pending and not dry_run:
+        async with conn.transaction():
+            matched_ids = {
+                player_id for _row_id, player_id, _method in pending if player_id is not None
+            }
+            for player_id in sorted(matched_ids):
+                player = by_id.get(player_id)
+                if player is None:
+                    continue
+                await conn.execute(
+                    _UPSERT_PLAYER,
+                    league,
+                    player.bdl_player_id,
+                    player.first_name,
+                    player.last_name,
+                    _display_name(player),
+                    player.position,
+                )
+            for row_id, player_id, method in pending:
+                wrote = await conn.fetch(_REMATCH_ROW, row_id, player_id, method)
+                updated += len(wrote)
+    counts = tuple(
+        RematchCount(season, method, total)
+        for (season, method), total in sorted(tallies.items())
+    )
+    logger.info(
+        "injury_report_rematch rows=%s updated=%s dry_run=%s",
+        len(rows),
+        updated,
+        dry_run,
+    )
+    return RematchReport(updated=updated, counts=counts)
 
 
 async def _seasons_by_game(

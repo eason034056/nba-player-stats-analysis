@@ -20,12 +20,20 @@ from rapidfuzz import fuzz
 # Whole tokens only. ``viii`` stays. ``vincent`` stays. ``v`` does not.
 _SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
 
-# Report nickname to the BDL spelling. Keyed by the folded first and last
-# name so ``Nic`` does not rename every Nic.
+# Report nickname to the folded BDL first and last. Keyed by both parts
+# so ``Nic`` does not rename every Nic. A hyphen in the catalog last
+# name already folds to the same key as a space, so those reports are
+# not listed here. The value is the catalog spelling after ``_fold``.
 _ALIASES: dict[tuple[str, str], tuple[str, str]] = {
     ("nic", "claxton"): ("nicolas", "claxton"),
     ("nate", "williams"): ("jeenathan", "williams"),
     ("sasha", "vezenkov"): ("aleksandar", "vezenkov"),
+    ("bones", "hyland"): ("nahshon", "hyland"),
+    ("bub", "carrington"): ("carlton", "carrington"),
+    ("david", "jones garcia"): ("david", "jones"),
+    ("nigel", "hayes davis"): ("nigel", "hayes"),
+    ("kj", "martin"): ("kenyon", "martin"),
+    ("cam", "reddish"): ("cameron", "reddish"),
 }
 
 # rapidfuzz token_sort_ratio is 0 to 100. 88 is the floor from the
@@ -39,6 +47,8 @@ SURNAME_INITIAL = "surname_initial"
 EXACT_OTHER_SEASON = "exact_other_season"
 UNMATCHED = "unmatched"
 UNMATCHED_G_LEAGUE = "unmatched_g_league"
+AMBIGUOUS = "ambiguous"
+AMBIGUOUS_G_LEAGUE = "ambiguous_g_league"
 
 
 @dataclass(frozen=True)
@@ -92,8 +102,9 @@ class PlayerCatalog:
 class MatchDecision:
     """The id to store, the method name, and whether the review list wants the row.
 
-    ``bdl_player_id`` is ``None`` for both unmatched methods.
-    ``on_review_list`` is true only for a non-G-League miss.
+    ``bdl_player_id`` is ``None`` for an unmatched or ambiguous method.
+    ``on_review_list`` is true only for a non-G-League miss, including
+    a non-G-League tie.
     """
 
     bdl_player_id: int | None
@@ -170,11 +181,11 @@ def match_report_name(
     catalog: PlayerCatalog,
     g_league: bool,
 ) -> MatchDecision:
-    """Pick one catalog player, or an unmatched method.
+    """Pick one catalog player, or an unmatched or ambiguous method.
 
     The steps run in a fixed order. A step with nobody lets the next
     step run. A step with one player is that match, and later steps do
-    not run. A step with two or more players is unmatched, and later
+    not run. A step with two or more players is ambiguous, and later
     steps do not run either. ``team_id`` or ``season`` of ``None`` skips
     the steps that need that fact.
 
@@ -187,8 +198,9 @@ def match_report_name(
             the unmatched method and keeps the row off the review list.
 
     Returns:
-        A ``MatchDecision``. The id is null when nothing matched, and
-        when a step found more than one player.
+        A ``MatchDecision``. The id is null when nothing matched
+        (``unmatched``) and when a step found more than one player
+        (``ambiguous``). G League uses the ``_g_league`` suffix.
     """
     keys = report_name_keys(player_raw)
     if not keys:
@@ -395,13 +407,13 @@ def _decide_step(
 
     ``found`` is every player this step accepted. An empty list returns
     ``None``, and the caller tries the next step. One player is a hit
-    for ``method``. Two or more players is unmatched. The caller returns
+    for ``method``. Two or more players is ambiguous. The caller returns
     that decision and does not try a later step.
 
     Args:
         found: Candidates from this step.
         method: The ``match_method`` stored when ``found`` has one player.
-        g_league: Passed through when the step is ambiguous.
+        g_league: Chooses ``ambiguous`` or ``ambiguous_g_league``.
 
     Returns:
         ``None`` when this step found nobody. Otherwise a ``MatchDecision``.
@@ -410,7 +422,7 @@ def _decide_step(
         return None
     if len(found) == 1:
         return _hit(found[0], method)
-    return _unmatched(g_league)
+    return _ambiguous(g_league)
 
 
 def _initials_match(left: NameKey, right: NameKey) -> bool:
@@ -427,6 +439,14 @@ def _hit(player: CatalogPlayer, method: str) -> MatchDecision:
 
 
 def _unmatched(g_league: bool) -> MatchDecision:
+    """No candidate. This is not the two-candidate result."""
     if g_league:
         return MatchDecision(None, UNMATCHED_G_LEAGUE, False)
     return MatchDecision(None, UNMATCHED, True)
+
+
+def _ambiguous(g_league: bool) -> MatchDecision:
+    """Two or more candidates. The id stays null, same as a miss."""
+    if g_league:
+        return MatchDecision(None, AMBIGUOUS_G_LEAGUE, False)
+    return MatchDecision(None, AMBIGUOUS, True)
