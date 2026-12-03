@@ -35,6 +35,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
+from app.dsn import redact_secrets
 from app.ml.absence import (
     ABSENCE_FEATURE_COLUMNS,
     INFO_STANDIN,
@@ -74,8 +75,11 @@ from app.ml.train_baseline import (
     _row_counts,
     _take_columns,
     fit_baseline,
+    format_invocation,
     load_dataset,
     load_prop_lines,
+    output_path,
+    resolve_code_version,
     write_metrics,
 )
 
@@ -787,12 +791,24 @@ def run_ablation(
     standin: pd.DataFrame | None,
     lines: Sequence[PropLine],
     seed: int = SEED,
+    *,
+    command: str | None = None,
+    code_version: str | None = None,
 ) -> dict[str, object]:
     """Fit the four arms and write the comparison dict.
 
     The official arm is not given market scores when official coverage on
     the validation split is 0, or when every official column was dropped
     in training. Those cases are not a comparison.
+
+    Args:
+        dataset: Pregame export rows.
+        standin: Box-score stand-in rows, or ``None``.
+        lines: Grade lines. An empty sequence grades nothing.
+        seed: Model seed. The synthetic card uses 158.
+        command: Invocation recorded in the JSON. ``None`` is a library
+            call with no argv and stores ``DOCUMENTED_COMMAND``.
+        code_version: Short git SHA. ``None`` asks git, then ``unknown``.
 
     Raises:
         AblationError: a 2026-27 row is in the fit or the selection set,
@@ -932,7 +948,8 @@ def run_ablation(
         ),
         "pregame_export_command": DOCUMENTED_PREGAME_EXPORT,
         "standin_export_command": DOCUMENTED_STANDIN_EXPORT,
-        "command": DOCUMENTED_COMMAND,
+        "command": command if command is not None else DOCUMENTED_COMMAND,
+        "code_version": resolve_code_version(code_version),
         "official_value_columns": list(official_value_columns()),
         "source_locks_not_features": list(OFFICIAL_INJURY_COLUMNS),
         "official_coverage": {
@@ -1011,40 +1028,60 @@ def run_ablation(
     }
 
 
+def _required_key(mapping: Mapping[str, object], key: str, owner: str) -> object:
+    """Return ``mapping[key]``. A missing key raises ``AblationError`` and names it."""
+    if key not in mapping:
+        raise AblationError(f"{owner} is missing key {key!r}")
+    return mapping[key]
+
+
 def render_report(payload: Mapping[str, object]) -> str:
-    """Render a short markdown report. It has no player rows."""
-    coverage = payload["official_coverage"]
+    """Render a short markdown report. It has no player rows.
+
+    A missing key raises ``AblationError`` and names the key. A present
+    ``official_coverage`` or ``arms`` value that is not an object still
+    raises the "is missing" error.
+    """
+    coverage = _required_key(payload, "official_coverage", "payload")
     if not isinstance(coverage, dict):
         raise AblationError("official coverage is missing")
+    rows_with_value = _required_key(coverage, "rows_with_any_official_value", "official_coverage")
+    validation_rows = _required_key(coverage, "validation_rows", "official_coverage")
+    recommendation = _required_key(payload, "recommendation", "payload")
+    pinball_note = _required_key(payload, "pinball_note", "payload")
+    scored_row_count = _required_key(payload, "scored_row_count", "payload")
+    scored_row_rule = _required_key(payload, "scored_row_rule", "payload")
     lines = [
         "# SPO-155 injury-feature ablation",
         "",
-        str(payload["recommendation"]),
+        str(recommendation),
         "",
         (
-            f"Official coverage: {coverage['rows_with_any_official_value']} of "
-            f"{coverage['validation_rows']} validation rows have a non-missing official injury value."
+            f"Official coverage: {rows_with_value} of "
+            f"{validation_rows} validation rows have a non-missing official injury value."
         ),
         "",
-        str(payload["pinball_note"]),
+        str(pinball_note),
         "",
-        f"Shared scored rows: {payload['scored_row_count']}. {payload['scored_row_rule']}",
+        f"Shared scored rows: {scored_row_count}. {scored_row_rule}",
         "",
     ]
-    arms = payload["arms"]
+    arms = _required_key(payload, "arms", "payload")
     if not isinstance(arms, dict):
         raise AblationError("arms are missing")
     for name, arm in arms.items():
         if not isinstance(arm, dict):
             continue
+        owner = f"arm {name}"
+        status = _required_key(arm, "status", owner)
         lines.append(f"## {name}")
         lines.append("")
-        lines.append(f"Status: {arm['status']}.")
+        lines.append(f"Status: {status}.")
         if arm.get("reason"):
             lines.append(str(arm["reason"]))
-        lines.append(
-            f"Official coverage: {arm['official_coverage_rows']} of {arm['validation_rows']} validation rows."
-        )
+        coverage_rows = _required_key(arm, "official_coverage_rows", owner)
+        arm_validation = _required_key(arm, "validation_rows", owner)
+        lines.append(f"Official coverage: {coverage_rows} of {arm_validation} validation rows.")
         markets = arm.get("markets")
         if not isinstance(markets, dict):
             lines.append("")
@@ -1052,15 +1089,24 @@ def render_report(payload: Mapping[str, object]) -> str:
         for market, block in markets.items():
             if not isinstance(block, dict):
                 continue
+            block_owner = f"{name} {market}"
             if block.get("task") == "regression":
+                mae = _required_key(block, "mae", block_owner)
+                mae_rows = _required_key(block, "mae_row_count", block_owner)
+                pinball = _required_key(block, "pinball", block_owner)
+                pinball_rows = _required_key(block, "pinball_row_count", block_owner)
                 lines.append(
-                    f"- {name} {market} MAE {block['mae']} on {block['mae_row_count']} rows; "
-                    f"pinball q=0.5 {block['pinball']} on {block['pinball_row_count']} rows."
+                    f"- {name} {market} MAE {mae} on {mae_rows} rows; "
+                    f"pinball q=0.5 {pinball} on {pinball_rows} rows."
                 )
             else:
+                brier = _required_key(block, "brier", block_owner)
+                brier_rows = _required_key(block, "brier_row_count", block_owner)
+                log_loss = _required_key(block, "log_loss", block_owner)
+                log_loss_rows = _required_key(block, "log_loss_row_count", block_owner)
                 lines.append(
-                    f"- {name} {market} Brier {block['brier']} on {block['brier_row_count']} rows; "
-                    f"log loss {block['log_loss']} on {block['log_loss_row_count']} rows."
+                    f"- {name} {market} Brier {brier} on {brier_rows} rows; "
+                    f"log loss {log_loss} on {log_loss_rows} rows."
                 )
         lines.append("")
     return "\n".join(lines) + "\n"
@@ -1088,9 +1134,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="JSON prop lines for grading. Omit when no lines are available.",
     )
-    parser.add_argument("--out", required=True, type=Path, help="Ablation JSON path.")
+    parser.add_argument("--out", required=True, type=output_path, help="Ablation JSON path.")
     parser.add_argument("--report", type=Path, default=None, help="Optional markdown report path.")
     parser.add_argument("--seed", type=int, default=SEED, help="Model seed. Default: 158.")
+    parser.add_argument(
+        "--code-version",
+        default=None,
+        help=(
+            "Short git SHA written into the JSON. "
+            "Default: git rev-parse --short HEAD, or unknown when git cannot answer."
+        ),
+    )
     return parser
 
 
@@ -1102,6 +1156,8 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry. Returns 0 on a finished ablation and 1 on a data error."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = build_parser().parse_args(argv)
+    # ``None`` is a real process invocation. A list is that caller's argv.
+    invocation = list(sys.argv[1:]) if argv is None else list(argv)
     try:
         dataset = load_dataset(args.dataset)
         if args.standin_dataset is not None:
@@ -1109,13 +1165,24 @@ def main(argv: list[str] | None = None) -> int:
         else:
             standin = load_embedded_standin(args.dataset)
         lines = load_prop_lines(args.lines)
-        payload = run_ablation(dataset, standin, lines, seed=args.seed)
+        payload = run_ablation(
+            dataset,
+            standin,
+            lines,
+            seed=args.seed,
+            command=format_invocation(
+                "app.ml.ablation_injury",
+                invocation,
+                documented=DOCUMENTED_COMMAND,
+            ),
+            code_version=args.code_version,
+        )
         write_metrics(payload, args.out)
         if args.report is not None:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(render_report(payload), encoding="utf-8")
     except (AblationError, BaselineError, OSError, ValueError, json.JSONDecodeError) as exc:
-        print(exc, file=sys.stderr)
+        print(redact_secrets(str(exc)), file=sys.stderr)
         return 1
     print(_summary_line(payload))
     print(f"wrote {args.out}")
