@@ -84,7 +84,7 @@ The pre-fix `--runxfail` run is the red result for the cache, the hash, and the 
 | principle-sequence-verifiable-units | Gap tests committed first, then the fix. |
 | tdd | `--runxfail` showed the five failures, then the fix made them pass. |
 | reflect | See below. No skill file was edited. |
-| deslop | Diff scanned. No em dash and no banned wording in the new text. The cursor-team-kit `/deslop` command is not installed on this machine. |
+| deslop | Diff scanned. No em dash and no banned wording in the new text. |
 
 ## Reflect
 
