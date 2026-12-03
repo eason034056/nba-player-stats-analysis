@@ -87,15 +87,16 @@ def _unwrap(endpoint):
     return endpoint
 
 
-def test_closing_the_market_drops_a_board_pick_whose_blend_never_used_a_projection(
+def test_closing_the_market_keeps_a_board_pick_whose_blend_never_used_a_projection(
     tmp_path, monkeypatch
 ):
-    """A cached eligible pick with no projection is removed from the published board.
+    """A cached eligible pick with no projection stays on the published board.
 
     The blend was computed with the model term at zero. Closing the record
-    still sets combined_probability and tier to null, and select_daily_picks
-    then omits the row. The Redis body is not rewritten, so the drop lasts
-    until DAILY_PICKS_CACHE_TTL. An Out row stays, with a null blend.
+    refreshes model_gate and leaves combined_probability and tier in place,
+    so select_daily_picks keeps the row. A pick that stored a projection
+    loses that blend and leaves the board. The Redis body is not rewritten.
+    An Out row stays, and its blend stays when it never used a projection.
     """
     path = _write_record(tmp_path / "live.json", _open_entry(), _closed_entry())
     monkeypatch.setenv("MODEL_ELIGIBILITY_PATH", str(path))
@@ -144,8 +145,8 @@ def test_closing_the_market_drops_a_board_pick_whose_blend_never_used_a_projecti
     by_name = {pick.player_name: pick for pick in result.picks}
     plain = by_name[healthy.player_name]
     modeled = by_name["Projection Player"]
-    assert plain.combined_probability is None
-    assert plain.tier is None
+    assert plain.combined_probability == healthy.combined_probability
+    assert plain.tier == healthy.tier
     assert plain.projected_value is None
     assert plain.model_gate == NO_RECORDED_EDGE
     assert "projection" not in _signal_keys(plain.signals)
@@ -153,18 +154,19 @@ def test_closing_the_market_drops_a_board_pick_whose_blend_never_used_a_projecti
     assert modeled.projected_value is None
     presented = present_daily_picks(result)
     names = {pick.player_name for pick in presented.picks}
-    assert healthy.player_name not in names
+    assert healthy.player_name in names
     assert "Projection Player" not in names
-    assert names == {"Out Player"}
-    assert presented.picks[0].combined_probability is None
+    assert names == {healthy.player_name, "Out Player"}
+    out = next(pick for pick in presented.picks if pick.player_name == "Out Player")
+    assert out.combined_probability == healthy.combined_probability
     assert writes == []
     assert DAILY_PICKS_CACHE_TTL == 15 * 60
 
 
-def test_event_read_without_a_projection_loses_its_blend_when_the_market_closes(
+def test_event_read_without_a_projection_keeps_its_blend_when_the_market_closes(
     tmp_path, monkeypatch
 ):
-    """assemble_event_reads never passes a projection, and the cache still nulls the blend."""
+    """assemble_event_reads never passes a projection. A read with no projection signal keeps its blend."""
     path = _write_record(tmp_path / "live.json", _open_entry(), _closed_entry())
     monkeypatch.setenv("MODEL_ELIGIBILITY_PATH", str(path))
     plain = _read(None)
@@ -188,8 +190,8 @@ def test_event_read_without_a_projection_loses_its_blend_when_the_market_closes(
     _write_record(path, _closed_entry(), _closed_entry())
     result = asyncio.run(get_event_reads("evt", market="player_points", league="nba"))
     served_plain, served_model = result.reads
-    assert served_plain.combined_probability is None
-    assert served_plain.tier is None
+    assert served_plain.combined_probability == plain.combined_probability
+    assert served_plain.tier == plain.tier
     assert served_plain.model_gate == NO_RECORDED_EDGE
     assert served_model.combined_probability is None
     assert "projection" not in _signal_keys(served_model.signals)
@@ -366,7 +368,8 @@ def test_event_reads_redis_key_ignores_league(tmp_path, monkeypatch):
     assert wnba.reads[0].model_gate == ELIGIBLE_REASON
     assert wnba.reads[0].combined_probability == pytest.approx(0.70)
     assert nba.reads[0].model_gate == NO_RECORDED_EDGE
-    assert nba.reads[0].combined_probability is None
+    assert nba.reads[0].combined_probability == pytest.approx(0.70)
+    assert nba.reads[0].tier == "Strong play"
 
     captured: dict[str, str] = {}
 

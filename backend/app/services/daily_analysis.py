@@ -48,6 +48,7 @@ from app.services.cache import cache_service
 from app.services.defense_ranks import defense_fields
 from app.services.model_eligibility import (
     ELIGIBLE_REASON,
+    cached_blend_used_projection,
     gate_model_projection,
     is_model_eligible,
     market_closed_after_cache,
@@ -1644,10 +1645,12 @@ def _regate_cached_pick(pick: DailyPick, league: str) -> DailyPick:
     """Re-apply the eligibility record to one cached daily pick.
 
     Projection fields are replaced with what the record allows now.
-    When the cached pick was eligible and the record is no longer
-    eligible, the stored blend was computed with the model allowed in,
-    so that blend and its tier are dropped. A projection slot left on
-    the signal list is dropped whenever the number is not allowed.
+    The stored blend and its tier are dropped only when the record
+    closed after the write and the cached pick used the model number
+    (a projection signal, or a stored ``projected_value``). A blend
+    that never used the number keeps ``combined_probability`` and
+    ``tier``. A projection slot is dropped whenever the number is not
+    allowed.
 
     Args:
         pick: One pick from a cached ``DailyPicksResponse``.
@@ -1673,7 +1676,8 @@ def _regate_cached_pick(pick: DailyPick, league: str) -> DailyPick:
     }
     if gated.model_gate != ELIGIBLE_REASON:
         update["signals"] = omit_projection_signal(pick.signals)
-    if market_closed_after_cache(pick.model_gate, gated.model_gate):
+    used_model = cached_blend_used_projection(pick.signals, pick.projected_value)
+    if market_closed_after_cache(pick.model_gate, gated.model_gate) and used_model:
         update["combined_probability"] = None
         update["tier"] = None
     return pick.model_copy(update=update)

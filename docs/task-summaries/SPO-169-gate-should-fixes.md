@@ -6,7 +6,7 @@
 
 ## Summary
 
-A cached daily pick and a cached event read now read `data/model_eligibility.json` again before the response is returned. Closing a market hides `projected_value`, `edge`, and the stored blend on the next read. The load cache keys on the sha256 of the file bytes, does not store a failed read, and is locked with a cap of 16. Entry and evidence objects must have exactly the required keys. `build_nba_signals` asks the record itself, and it appends the projection signal only when that number is used. `_read_for_player` and `best_top_reads` take the caller's league. The record path checks `/app/data` and the checkout `data/` directory. The points-board test copies a recorded Under.
+A cached daily pick and a cached event read now read `data/model_eligibility.json` again before the response is returned. Closing a market hides `projected_value` and `edge` on the next read. It clears `combined_probability` and `tier` only when that cached item stored a projection signal or a `projected_value`. A blend that never used the model number stays. The load cache keys on the sha256 of the file bytes, does not store a failed read, and is locked with a cap of 16. Entry and evidence objects must have exactly the required keys. `build_nba_signals` asks the record itself, and it appends the projection signal only when that number is used. `_read_for_player` and `best_top_reads` take the caller's league. The record path checks `/app/data` and the checkout `data/` directory. The points-board test copies a recorded Under.
 
 No market in `data/model_eligibility.json` was opened. `model_gate` is still a string with the same seven values.
 
@@ -14,14 +14,15 @@ No market in `data/model_eligibility.json` was opened. `model_gate` is still a s
 
 | File | Change |
 |---|---|
-| `backend/app/services/model_eligibility.py` | Exact key sets. Content-hash cache, no failed reads, lock, cap 16. Path candidates for the image and the checkout. `market_closed_after_cache`. |
-| `backend/app/services/daily_analysis.py` | Cache hits re-gate each pick. `best_top_reads` and `load_stored_top_reads` take `league`. The blend is passed `league` and the market key. |
-| `backend/app/services/event_reads.py` | Cache hits re-gate each read. `league` is passed from `get_event_reads` into `_read_for_player`. |
+| `backend/app/services/model_eligibility.py` | Exact key sets. Content-hash cache, no failed reads, lock, cap 16. Path candidates for the image and the checkout. `market_closed_after_cache`. `cached_blend_used_projection`. |
+| `backend/app/services/daily_analysis.py` | Cache hits re-gate each pick. The blend is cleared only when the cached pick used the model number. `best_top_reads` and `load_stored_top_reads` take `league`. |
+| `backend/app/services/event_reads.py` | Cache hits re-gate each read. The blend is cleared only when a projection signal was stored. `league` is passed from `get_event_reads` into `_read_for_player`. |
 | `backend/app/services/pick_signals.py` | `build_nba_signals` calls `gate_model_projection`. A used number adds the projection signal. |
 | `backend/app/api/nba.py` | The NBA routes pass `league="nba"` into top reads and event reads. |
 | `backend/app/models/schemas.py` | TopRead docstring indent. Signal text says the projection slot appears only when the record allows it. |
 | `backend/tests/test_spo165_qa_gaps.py` | QA gap file. The five xfail marks are removed. |
-| `backend/tests/test_spo169_gate_should_fixes.py` | File-flip cache tests, blend gate, WNBA league, image path, cache cap, recorded Under, extra evidence key, no null projection slot. |
+| `backend/tests/test_spo169_gate_should_fixes.py` | File-flip cache tests, blend gate, keep-blend cases, WNBA league, image path, cache cap, recorded Under, extra evidence key, no null projection slot. |
+| `backend/tests/test_spo169_qa_pr157.py` | Review probes. The first commit is the file as given. The follow-up retargets the three assertions that required a null blend when no projection was stored. |
 | `backend/tests/test_spo165_model_gate.py` | The second outcome is the recorded FanDuel Under. An open market includes the projection signal. |
 | `backend/tests/test_spo135_qa.py` | The projection-math test opens `player_points` in a temp record so the number is allowed. |
 | `docs/task-summaries/SPO-169-gate-should-fixes.md` | This note. |
@@ -38,7 +39,7 @@ In the image, `parents[3]` of `/app/app/services/model_eligibility.py` is `/`, s
 
 ## Item results
 
-1. **Re-gate on read.** Done. Both cache hits call the record. A market that was `eligible` and is now closed drops the projection fields and sets `combined_probability` to null. The Redis body is not rewritten. The next read applies the record again.
+1. **Re-gate on read.** Done. Both cache hits call the record. A market that was `eligible` and is now closed drops projection fields. `combined_probability` and `tier` become null only when the cached item has a `projection` signal or a stored `projected_value`. Otherwise those two fields stay, and `model_gate` is refreshed. The Redis body is not rewritten.
 2. **Exact keys.** Done. `set(entry) != _ENTRY_KEYS` and `set(raw) != _EVIDENCE_KEYS`. An extra key on the entry or on the evidence block is `ineligible: malformed eligibility entry`.
 3. **Load cache.** Done. Key is `(resolved path, sha256 of the bytes)`. Missing files, permission errors, and bad JSON are not stored. `threading.Lock` guards the dict. Cap is 16, oldest success dropped first.
 4. **`build_nba_signals`.** Done. It calls `gate_model_projection`. When the returned number is not null and the line is finite, the projection signal is appended after the four fixed signals. A missing line does not add a null slot. The SPO-165 assertion that an open market omits that slot was updated to require the slot. That assertion described the old hole.
@@ -48,7 +49,7 @@ In the image, `parents[3]` of `/app/app/services/model_eligibility.py` is `/`, s
 
 ## Tradeoff
 
-The cached payload does not include the book prices or the game log, so a hit cannot rebuild the blend without the model term. When a cached item was eligible and the record is no longer eligible, `combined_probability` and `tier` become null. `select_daily_picks` then drops that pick from the published board unless the player is Out, until the cache misses and the analysis runs again. The stored historical `probability` is left as it was. A cache miss was the other option. It would rebuild the blend, and it would also call the odds path. The QA test stubs only the cache read and expects the pick back with the number removed, so the hit is re-gated in place.
+The cached payload does not include the book prices or the game log, so a hit cannot rebuild the blend without the model term. When the cached item used the model number and the record is no longer eligible, `combined_probability` and `tier` become null. `select_daily_picks` then drops that pick from the published board unless the player is Out, until the cache misses. A blend that never used the number stays, so that pick stays on the board. The stored historical `probability` is left as it was. A cache miss was the other option. It would rebuild the blend, and it would also call the odds path. The QA test stubs only the cache read and expects the pick back with the number removed, so the hit is re-gated in place.
 
 A cache written while the market was already closed keeps its blend. Opening a market does not invent a number that was not stored.
 
@@ -59,7 +60,8 @@ Before the fix, `DATABASE_URL="" python -m pytest tests/test_spo165_qa_gaps.py -
 After the fix, from `backend/`:
 
 - `DATABASE_URL="" python -m pytest tests/test_spo165_qa_gaps.py tests/test_spo169_gate_should_fixes.py tests/test_spo165_model_gate.py tests/test_spo135_qa.py::test_missing_projection_adds_zero_and_stays_in_unit_interval`: 47 passed.
-- Full `python -m pytest` with `DATABASE_URL` set to a throwaway Postgres 16 on `127.0.0.1:5441`: **2615 passed, 17 skipped, 4 xfailed**. The four xfails are pre-existing (`test_spo104_qa_review.py` three NaN cases, `test_spo132e_qa_verify_edges.py` one uuid case).
+- The earlier full-suite note of 2615 passed was short by two tests added after that run. Before this review round the count was **2617 passed, 17 skipped, 4 xfailed**.
+- Full `python -m pytest` with `DATABASE_URL` set to a throwaway Postgres 16 on `127.0.0.1:5441`, after this review round: **2630 passed, 17 skipped, 4 xfailed**. The four xfails are pre-existing (`test_spo104_qa_review.py` three NaN cases, `test_spo132e_qa_verify_edges.py` one uuid case).
 - `TestVpcIdConsole` skipped 3 because `terraform` is not on PATH. It did not fail in this run.
 - `ruff check . --select E9,F63,F7,F82`: passed.
 - Frontend was not run. No frontend file changed.
@@ -67,6 +69,8 @@ After the fix, from `backend/`:
 ### Mutation check
 
 Restored the old subset checks (`_ENTRY_KEYS <= set(entry)` and `_EVIDENCE_KEYS <= set(raw)`) and reran `test_extra_keys_fail_closed`. It failed: `assert True is False` (the extra-key entry stayed eligible). Restored the exact-set checks. The same test then passed. The cache-flip test stayed green during that mutation, which only touches key checks.
+
+Review round: forced the old rule (null the blend whenever the cached gate was `eligible` and the live gate is not). `test_closing_the_file_keeps_a_daily_blend_that_never_used_a_projection` failed (`None == 0.72`), `test_closing_the_file_keeps_an_event_blend_that_never_used_a_projection` failed the same way, and `test_cached_event_read_reason_follows_the_file` failed (`None == 0.8`). Restored the `used_model` check. Those three then passed.
 
 The pre-fix `--runxfail` run is the red result for the cache, the hash, and the failed-read cases.
 
@@ -96,10 +100,16 @@ Backlog: none.
 
 ## Progress notes (for the docs PR)
 
-SPO-169 makes a closed market take effect on the next cache read. Daily picks (15 min) and event reads (60 s) re-apply `data/model_eligibility.json`. The load cache uses a content hash and does not remember a failed read. Extra keys fail closed. `build_nba_signals` reads the record. League is passed through. The image path resolves to `/app/data`. The points test uses a recorded Under. No market was opened. Frontend Zod stripping of `model_gate` stays on SPO-170.
+SPO-169 makes a closed market take effect on the next cache read. Daily picks (15 min) and event reads (60 s) re-apply `data/model_eligibility.json`. A blend is cleared only when the cached item used the model number. The load cache uses a content hash and does not remember a failed read. Extra keys fail closed. `build_nba_signals` reads the record. League is passed through. The image path resolves to `/app/data`. The points test uses a recorded Under. No market was opened. Frontend Zod stripping of `model_gate` stays on SPO-170. The event-reads Redis key is still league-blind and must be fixed before WNBA.
 
 ## Follow-ups
 
 - SPO-170 owns the frontend Zod schemas that strip `model_gate`.
-- A published board pick whose cached blend was eligible disappears from `select_daily_picks` when the market is closed, until the cache misses. The number is hidden. The pick is not rebuilt in place.
+- A published board pick whose cached blend used a projection disappears from `select_daily_picks` when the market is closed, until the cache misses. The number is hidden. The pick is not rebuilt in place. A blend that never used a projection stays.
 - Direct readers of the Redis JSON still see the old payload until the TTL. The API paths re-gate.
+
+## Open questions
+
+The event-reads Redis key ignores league (`nba:event-reads:v2:...`). `load_stored_top_reads(league="wnba")` raises in the cache-key helper. Both are unchanged. The league-blind cache key must be fixed before WNBA.
+
+Exact keys and the `OSError` fallthrough on `/app/data` are unchanged. An extra metadata key still fails closed. A stat error on `/app/data` tries the next candidate.

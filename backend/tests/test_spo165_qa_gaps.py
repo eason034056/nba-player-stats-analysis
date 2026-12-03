@@ -337,6 +337,8 @@ def test_cached_daily_pick_is_regated_when_the_file_is_closed(monkeypatch):
             "projected_minutes": 32.0,
             "edge": 1.5,
             "model_gate": ELIGIBLE_REASON,
+            "combined_probability": 0.81,
+            "tier": "Strong play",
         }
     )
     payload = {
@@ -364,6 +366,8 @@ def test_cached_daily_pick_is_regated_when_the_file_is_closed(monkeypatch):
     assert result.picks[0].edge is None
     assert result.picks[0].has_projection is False
     assert result.picks[0].model_gate == NO_RECORDED_EDGE
+    assert result.picks[0].combined_probability is None
+    assert result.picks[0].tier is None
 
 
 def test_cached_event_read_reason_follows_the_file(monkeypatch):
@@ -378,6 +382,7 @@ def test_cached_event_read_reason_follows_the_file(monkeypatch):
                 line=24.5,
                 side="over",
                 combined_probability=0.8,
+                tier="Strong play",
                 model_gate=ELIGIBLE_REASON,
             )
         ],
@@ -389,7 +394,8 @@ def test_cached_event_read_reason_follows_the_file(monkeypatch):
     monkeypatch.setattr("app.services.event_reads.cache_service.get", fake_get)
     result = asyncio.run(get_event_reads("evt", market="player_points"))
     assert result.reads[0].model_gate == NO_RECORDED_EDGE
-    assert result.reads[0].combined_probability != 0.8
+    assert result.reads[0].combined_probability == 0.8
+    assert result.reads[0].tier == "Strong play"
 
 
 def test_top_read_does_not_copy_a_cached_projection_number():

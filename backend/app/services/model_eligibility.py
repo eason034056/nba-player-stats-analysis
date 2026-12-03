@@ -258,18 +258,46 @@ def gate_model_projection(
 def market_closed_after_cache(cached_model_gate: str, live_reason: str) -> bool:
     """True when a cached item was eligible and the record now is not.
 
-    The stored blend was computed while the model was allowed in.
-    Callers drop that blend. A cache written while the market was
-    already closed keeps its blend, and only the reason is refreshed.
+    This only compares the two reasons. Callers drop the stored blend
+    when this is true and :func:`cached_blend_used_projection` is also
+    true. A cache written while the market was already closed keeps
+    its blend, and only the reason is refreshed.
 
     Args:
         cached_model_gate: ``model_gate`` stored on the cached item.
         live_reason: Reason from a fresh read of the record.
 
     Returns:
-        True when the blend must not be served.
+        True when the record closed after the cache write.
     """
     return cached_model_gate == ELIGIBLE_REASON and live_reason != ELIGIBLE_REASON
+
+
+def cached_blend_used_projection(
+    signals: object,
+    projected_value: object = None,
+) -> bool:
+    """True when the stored blend included the model number.
+
+    A stored ``projected_value``, or a signal whose key is
+    ``projection``, means the blend was computed with the model allowed
+    in. Neither means the model term was zero, so closing the market
+    must not throw that blend away.
+
+    Args:
+        signals: Signal list stored on the cached pick or read. None
+            and a non-list are treated as no projection signal.
+        projected_value: Number stored on a daily pick. Event reads
+            have no such field, so callers pass None.
+
+    Returns:
+        True when the blend used the model number.
+    """
+    if projected_value is not None:
+        return True
+    if not isinstance(signals, list):
+        return False
+    return any(getattr(signal, "key", None) == "projection" for signal in signals)
 
 
 def _load_document(path: Path) -> tuple[dict | None, str | None]:

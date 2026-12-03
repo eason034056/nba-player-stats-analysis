@@ -112,6 +112,70 @@ def test_closing_the_file_hides_the_next_cached_event_blend(tmp_path, monkeypatc
     assert "30" not in json.dumps(served.model_dump(mode="json"))
 
 
+def test_closing_the_file_keeps_a_daily_blend_that_never_used_a_projection(
+    tmp_path, monkeypatch
+):
+    """A cached eligible pick with no model number keeps its blend and tier."""
+    path = _write_record(tmp_path / "live.json", _open_entry(), _closed_entry())
+    monkeypatch.setenv("MODEL_ELIGIBILITY_PATH", str(path))
+    pick = _points_pick(None).model_copy(
+        update={"combined_probability": 0.72, "tier": "Strong play"}
+    )
+    assert pick.model_gate == ELIGIBLE_REASON
+    assert pick.projected_value is None
+    assert pick.has_projection is False
+    assert "projection" not in {signal.key for signal in pick.signals or []}
+
+    async def fake_get(_key):
+        return _daily_payload(pick)
+
+    monkeypatch.setattr("app.services.daily_analysis.cache_service.get", fake_get)
+    _write_record(path, _closed_entry(), _closed_entry())
+    result = asyncio.run(
+        DailyAnalysisService().run_daily_analysis(
+            date="2026-03-30",
+            use_cache=True,
+            tz_offset_minutes=0,
+            league="nba",
+        )
+    )
+    served = result.picks[0]
+    assert served.model_gate == NO_RECORDED_EDGE
+    assert served.projected_value is None
+    assert served.combined_probability == pytest.approx(0.72)
+    assert served.tier == "Strong play"
+
+
+def test_closing_the_file_keeps_an_event_blend_that_never_used_a_projection(
+    tmp_path, monkeypatch
+):
+    """A cached event read with no projection signal keeps its blend and tier."""
+    path = _write_record(tmp_path / "live.json", _open_entry(), _closed_entry())
+    monkeypatch.setenv("MODEL_ELIGIBILITY_PATH", str(path))
+    opened = _read(None, league="nba").model_copy(
+        update={"combined_probability": 0.72, "tier": "Strong play"}
+    )
+    assert opened.model_gate == ELIGIBLE_REASON
+    assert "projection" not in {signal.key for signal in opened.signals or []}
+    cached = EventReadsResponse(
+        event_id="evt",
+        market="player_points",
+        source="snapshot",
+        reads=[opened],
+    ).model_dump(mode="json")
+
+    async def fake_get(_key):
+        return cached
+
+    monkeypatch.setattr("app.services.event_reads.cache_service.get", fake_get)
+    _write_record(path, _closed_entry(), _closed_entry())
+    result = asyncio.run(get_event_reads("evt", market="player_points", league="nba"))
+    served = result.reads[0]
+    assert served.model_gate == NO_RECORDED_EDGE
+    assert served.combined_probability == pytest.approx(0.72)
+    assert served.tier == "Strong play"
+
+
 def test_build_nba_signals_ignores_a_number_the_record_closes():
     """A caller that passes a raw number does not move the blend."""
     shared = dict(

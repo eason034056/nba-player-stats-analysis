@@ -38,6 +38,7 @@ from app.models.schemas import (
 )
 from app.services.model_eligibility import (
     ELIGIBLE_REASON,
+    cached_blend_used_projection,
     gate_model_projection,
     market_closed_after_cache,
 )
@@ -474,9 +475,11 @@ def _regate_cached_read(read: PropRead, league: str) -> PropRead:
     """Re-apply the eligibility record to one cached event read.
 
     PropRead has no projection field. The blend is the only place a
-    model number can still be hiding. When the cached read was eligible
-    and the record is no longer eligible, that blend is dropped. A
-    projection slot is dropped whenever the market is not eligible.
+    model number can still be hiding, and only when a projection signal
+    was stored. That blend and its tier are dropped when the record
+    closed after the write and the signal is present. A read with no
+    projection signal keeps ``combined_probability`` and ``tier``.
+    The projection slot is dropped whenever the market is not eligible.
 
     Args:
         read: One read from a cached payload.
@@ -489,7 +492,8 @@ def _regate_cached_read(read: PropRead, league: str) -> PropRead:
     update: dict[str, Any] = {"model_gate": gated.model_gate}
     if gated.model_gate != ELIGIBLE_REASON:
         update["signals"] = omit_projection_signal(read.signals)
-    if market_closed_after_cache(read.model_gate, gated.model_gate):
+    used_model = cached_blend_used_projection(read.signals)
+    if market_closed_after_cache(read.model_gate, gated.model_gate) and used_model:
         update["combined_probability"] = None
         update["tier"] = None
     return read.model_copy(update=update)
@@ -527,8 +531,8 @@ async def get_event_reads(
     cached too, so a cold event cannot become a live quote. This does
     not read a projection cache. A cache hit is checked against the
     eligibility record before it is returned. A market closed after
-    the write drops a blend that was stored while the market was
-    eligible. It does read the NBA injury snapshot from Redis when
+    the write drops a blend only when that read stored a projection
+    signal. It does read the NBA injury snapshot from Redis when
     the reads payload is built. That read never calls BALLDONTLIE.
     A missing or stale snapshot logs one warning inside the loader
     and leaves ``combined_probability`` unchanged.
