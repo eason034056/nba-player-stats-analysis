@@ -18,6 +18,7 @@ Run from ``backend/``::
     DATABASE_URL="" python -m app.ml.retrain_two_seasons \\
         --dataset tests/fixtures/spo162/strict.json \\
         --dataset-placeholder tests/fixtures/spo162/placeholder.json \\
+        --dataset-exclude-props-at-t tests/fixtures/spo162/exclude.json \\
         --cutoff 2026-01-15 \\
         --out ../docs/decisions/SPO-162/synthetic_metrics.json \\
         --report ../docs/decisions/SPO-162/synthetic_report.md
@@ -117,16 +118,23 @@ INJURY_SOURCE_RULE = (
 ODDS_SOURCE_RULE = (
     "Strict export. Box-score columns, opening game-odds columns, and "
     "prop_line_<market> when the export was built with --include-prop-lines. "
-    "The prop filter is snapshot_at strictly before T."
+    "The prop filter is snapshot_at <= T, the same comparison as game odds. "
+    "Exactly T is in."
 )
 BOTH_SOURCE_RULE = (
     "Strict export. Official injury columns plus opening game odds plus "
-    "the strict prop line."
+    "the prop line at or before T. Official injury rows on the real database "
+    "currently have no player ids. This arm is not tuned for that."
 )
 PLACEHOLDER_SOURCE_RULE = (
     "Same columns as both, read from the export built with "
-    "--admit-placeholder-openers. Prop lines stay on the strict filter. "
+    "--admit-placeholder-openers. Prop lines stay on snapshot_at <= T. "
     "The flag does not admit prop rows."
+)
+EXCLUDE_EXACT_T_SOURCE_RULE = (
+    "Same columns as both, read from the export built with "
+    "--include-prop-lines --exclude-props-at-T. A prop snapshot at exactly "
+    "T is dropped. A snapshot after T stays out. The flag defaults off."
 )
 
 
@@ -140,7 +148,7 @@ class Arm:
 
     ``feature_columns`` is the matrix order, shared by every market.
     ``source_rule`` says which export those columns are read from.
-    ``dataset`` is ``strict`` or ``placeholder``.
+    ``dataset`` is ``strict``, ``placeholder``, or ``exclude_exact_t``.
     """
 
     name: str
@@ -194,7 +202,11 @@ def both_feature_names() -> tuple[str, ...]:
 
 
 def arm_specs() -> tuple[Arm, ...]:
-    """Return the five arms in comparison order."""
+    """Return the arms in comparison order.
+
+    ``both_exclude_exact_t`` is arm (d'): the both columns, with prop lines
+    from the export that drops snapshots stamped exactly at T.
+    """
     specs = (
         Arm("box_score", box_score_feature_names(), BOX_SOURCE_RULE, "strict", False, False, False),
         Arm("injury", injury_feature_names(), INJURY_SOURCE_RULE, "strict", True, False, False),
@@ -205,6 +217,15 @@ def arm_specs() -> tuple[Arm, ...]:
             both_feature_names(),
             PLACEHOLDER_SOURCE_RULE,
             "placeholder",
+            True,
+            True,
+            True,
+        ),
+        Arm(
+            "both_exclude_exact_t",
+            both_feature_names(),
+            EXCLUDE_EXACT_T_SOURCE_RULE,
+            "exclude_exact_t",
             True,
             True,
             True,
@@ -458,11 +479,12 @@ def _collapsed_reason(arm: Arm, fitted: FittedBaseline) -> str | None:
     market_kept = not kept.isdisjoint(signal)
     if arm.uses_injury and not injury_kept and not arm.uses_odds:
         return "every official injury column was missing on every training row"
-    if arm.name in {"odds", "both", "both_placeholder"} and not market_kept and not (arm.uses_injury and injury_kept):
+    both_names = {"both", "both_placeholder", "both_exclude_exact_t"}
+    if arm.name in {"odds", *both_names} and not market_kept and not (arm.uses_injury and injury_kept):
         return "game-odds values and prop lines were missing on every training row"
-    if arm.name in {"both", "both_placeholder"} and injury_kept and not market_kept:
+    if arm.name in both_names and injury_kept and not market_kept:
         return "odds and prop columns were missing, so this arm is not the both arm"
-    if arm.name in {"both", "both_placeholder"} and market_kept and not injury_kept:
+    if arm.name in both_names and market_kept and not injury_kept:
         return "official injury columns were missing, so this arm is not the both arm"
     return None
 
@@ -633,23 +655,38 @@ def _regular_pregame(frame: pd.DataFrame, season: int | None = None) -> pd.DataF
     return frame.loc[mask].reset_index(drop=True)
 
 
-def props_placeholder_worth_a_ticket(prop_line_share: float | None) -> dict[str, object]:
-    """Return whether a prop version of the placeholder flag is worth a ticket.
+def prop_coverage_note(
+    default_share: float | None,
+    exclude_share: float | None,
+) -> dict[str, object]:
+    """Describe the two prop-line shares. This does not add a flag.
 
-    The rule is fixed before the real-data run. A share below 0.20 on
-    2025-26 regular-season pregame rows means the strict filter kept few
-    lines. This function does not add the flag.
+    The default share uses ``snapshot_at <= T``. The exclude share drops
+    exact T. A tip-admission flag is not the follow-up: measured prop
+    openers are at T, not at tip. ``exact_t_is_load_bearing`` is true when
+    the default share is at least 0.20 and the exclude share is below 0.20.
+    That means the unverified exactly-T stamp carries most of the column.
+    The flag stays off.
     """
-    worth = None if prop_line_share is None else prop_line_share < PROP_TICKET_THRESHOLD
+    if default_share is None or exclude_share is None:
+        load_bearing = None
+    else:
+        load_bearing = (
+            default_share >= PROP_TICKET_THRESHOLD and exclude_share < PROP_TICKET_THRESHOLD
+        )
     return {
         "threshold": PROP_TICKET_THRESHOLD,
-        "season_2025_prop_line_share_strict": prop_line_share,
-        "worth_a_ticket": worth,
+        "season_2025_prop_line_share_default": default_share,
+        "season_2025_prop_line_share_exclude_exact_t": exclude_share,
+        "tip_admission_worth_a_ticket": False,
+        "exact_t_is_load_bearing": load_bearing,
         "rule": (
-            "If the share of 2025-26 regular-season pregame rows with any "
-            "prop line strictly before T is below 0.20, a prop-line version "
-            "of the placeholder-opener flag is worth a ticket. "
-            "This run does not add that flag. A tip-stamped prop stays out."
+            "Prop lines use snapshot_at <= T, the same comparison as game odds. "
+            "A tip-admission flag is not worth a ticket: the measured stamps "
+            "are at T, not at tip. If the 2025-26 share at or before T is at "
+            "least 0.20 and the share after dropping exact T is below 0.20, "
+            "the exactly-T stamp is load-bearing and still unverified. "
+            "This run does not turn --exclude-props-at-T on."
         ),
     }
 
@@ -704,7 +741,9 @@ def choose_baseline(
     then both. A wider arm replaces the current winner only when it beats
     that winner on the same rule. ``both_placeholder`` is never the
     baseline. If it beats ``both``, the result says a follow-up ticket is
-    needed and the flag stays off.
+    needed and the flag stays off. ``both_exclude_exact_t`` is also never
+    the baseline. If it beats ``both``, the exactly-T exclusion needs a
+    ticket and that flag stays off.
 
     Fewer than ``min_validation_dates`` distinct validation dates keeps the
     box-score arm even when an arm would otherwise win.
@@ -731,6 +770,9 @@ def choose_baseline(
     placeholder_gain = False
     if "both_placeholder" in comparisons and eligible.get("both_placeholder", False):
         placeholder_gain = _beats(comparisons["both_placeholder"], "versus_both")
+    exclude_gain = False
+    if "both_exclude_exact_t" in comparisons and eligible.get("both_exclude_exact_t", False):
+        exclude_gain = _beats(comparisons["both_exclude_exact_t"], "versus_both")
     too_few_dates = cluster_count < min_validation_dates
     would = winner if winner is not None else "box_score"
     if too_few_dates or winner is None:
@@ -748,6 +790,7 @@ def choose_baseline(
         cluster_count=cluster_count,
         min_validation_dates=min_validation_dates,
         placeholder_gain=placeholder_gain,
+        exclude_gain=exclude_gain,
         replaced=replaced,
     )
     return {
@@ -758,6 +801,8 @@ def choose_baseline(
         "replaced": replaced,
         "placeholder_gain_needs_ticket": placeholder_gain,
         "placeholder_flag_stays_off": True,
+        "exclude_exact_t_needs_ticket": exclude_gain,
+        "exclude_props_at_t_stays_off": True,
         "production_flags_changed": False,
         "min_validation_dates": min_validation_dates,
         "validation_dates": cluster_count,
@@ -768,6 +813,7 @@ def choose_baseline(
             "odds",
             "both",
             "both_placeholder",
+            "both_exclude_exact_t",
         )},
         "ineligible_reason": {key: value for key, value in ineligible_reason.items() if value},
         "text": text,
@@ -784,6 +830,7 @@ def _decision_text(
     cluster_count: int,
     min_validation_dates: int,
     placeholder_gain: bool,
+    exclude_gain: bool,
     replaced: Sequence[str],
 ) -> str:
     placeholder = (
@@ -792,6 +839,13 @@ def _decision_text(
         if placeholder_gain
         else " The placeholder arm is not the baseline. The flag stays off."
     )
+    excluded = (
+        " The exactly-T exclusion beat the both arm. Those stamps are unverified. "
+        "--exclude-props-at-T stays off until a follow-up ticket checks them."
+        if exclude_gain
+        else " The exactly-T exclusion is not the baseline. That flag stays off."
+    )
+    placeholder = placeholder + excluded
     if too_few_dates and winner is not None:
         return (
             f"Keep the box-score arm. The {winner} arm would have won on the intervals, "
@@ -857,7 +911,7 @@ def _eligible(
     market_rows = odds_rows + prop_rows
     if arm.name == "odds" and market_rows == 0:
         return False, "game-odds and prop-line coverage are 0 on the scored validation rows"
-    if arm.name in {"both", "both_placeholder"} and market_rows == 0:
+    if arm.name in {"both", "both_placeholder", "both_exclude_exact_t"} and market_rows == 0:
         return False, "the both arm has no game-odds value and no prop line on the scored rows"
     return True, ""
 
@@ -874,23 +928,48 @@ def _align_scored(strict_scored: pd.DataFrame, other_validation: pd.DataFrame) -
     return other_validation.iloc[order].reset_index(drop=True)
 
 
-def _assert_same_except_odds(left: pd.DataFrame, right: pd.DataFrame, role: str) -> None:
+def _assert_same_except(
+    left: pd.DataFrame,
+    right: pd.DataFrame,
+    role: str,
+    allowed: set[str],
+    allowed_note: str,
+) -> None:
     if set(left.columns) != set(right.columns):
         raise RetrainError(
-            f"{role}: strict and placeholder exports have different columns. "
-            "Build both with the same flags except --admit-placeholder-openers."
+            f"{role}: the two exports have different columns. {allowed_note}"
         )
     if row_keys(left) != row_keys(right):
-        raise RetrainError(f"{role}: strict and placeholder are not the same player-games")
-    odds = set(ODDS_COLUMNS)
+        raise RetrainError(f"{role}: the two exports are not the same player-games")
     for name in left.columns:
-        if name in odds:
+        if name in allowed:
             continue
         if not _series_equal(left[name], right[name]):
             raise RetrainError(
-                f"{role}: strict and placeholder differ on {name}. "
-                "Only opening game-odds columns may differ."
+                f"{role}: the exports differ on {name}. {allowed_note}"
             )
+
+
+def _assert_same_except_odds(left: pd.DataFrame, right: pd.DataFrame, role: str) -> None:
+    _assert_same_except(
+        left,
+        right,
+        role,
+        set(ODDS_COLUMNS),
+        "Build both with the same flags except --admit-placeholder-openers. "
+        "Only opening game-odds columns may differ.",
+    )
+
+
+def _assert_same_except_props(left: pd.DataFrame, right: pd.DataFrame, role: str) -> None:
+    _assert_same_except(
+        left,
+        right,
+        role,
+        set(prop_line_column_names()),
+        "Build both with --include-prop-lines. Only the exclude file sets "
+        "--exclude-props-at-T. Only prop_line_<market> columns may differ.",
+    )
 
 
 def overlay_injury(base: pd.DataFrame, injury: pd.DataFrame) -> pd.DataFrame:
@@ -962,6 +1041,7 @@ def _path_text(path: Path | None) -> str | None:
 def run_retrain(
     strict: pd.DataFrame,
     placeholder: pd.DataFrame,
+    exclude_exact: pd.DataFrame,
     *,
     cutoff: date = DEFAULT_CUTOFF,
     cutoff_source: str = "default",
@@ -972,9 +1052,10 @@ def run_retrain(
     code_version: str | None = None,
     dataset_path: Path | None = None,
     placeholder_path: Path | None = None,
+    exclude_path: Path | None = None,
     injury_path: Path | None = None,
 ) -> dict[str, object]:
-    """Fit the five arms and return aggregate metrics.
+    """Fit the six arms and return aggregate metrics.
 
     Raises:
         RetrainError: the split leaks, a 2026-27 row is present, the arms
@@ -987,23 +1068,31 @@ def run_retrain(
     if injury is not None:
         strict = overlay_injury(strict, injury)
         placeholder = overlay_injury(placeholder, injury)
+        exclude_exact = overlay_injury(exclude_exact, injury)
     _require_columns(strict, "dataset")
     _require_columns(placeholder, "dataset-placeholder")
+    _require_columns(exclude_exact, "dataset-exclude-props-at-t")
     assert_no_future_season(strict, role="input")
     assert_no_future_season(placeholder, role="input")
+    assert_no_future_season(exclude_exact, role="input")
     strict_split = split_two_seasons(strict, cutoff)
     placeholder_split = split_two_seasons(placeholder, cutoff)
+    exclude_split = split_two_seasons(exclude_exact, cutoff)
     _assert_same_except_odds(strict_split.train, placeholder_split.train, "training")
     _assert_same_except_odds(strict_split.validation, placeholder_split.validation, "validation")
+    _assert_same_except_props(strict_split.train, exclude_split.train, "training exclude")
+    _assert_same_except_props(strict_split.validation, exclude_split.validation, "validation exclude")
     ready = shared_ready_mask(strict_split.validation)
     if not bool(ready.any()):
         raise RetrainError("no validation row has labels and a naive projection")
     strict_scored = strict_split.validation.loc[ready].reset_index(drop=True)
     placeholder_scored = _align_scored(strict_scored, placeholder_split.validation)
+    exclude_scored = _align_scored(strict_scored, exclude_split.validation)
     assert_shared_row_mask(
         {
             "strict": row_keys(strict_scored),
             "placeholder": row_keys(placeholder_scored),
+            "exclude_exact_t": row_keys(exclude_scored),
         }
     )
     assert_no_future_season(strict_scored, role="selection")
@@ -1014,8 +1103,16 @@ def run_retrain(
     split_name = f"validation_after_{cutoff.isoformat()}"
     dates = [as_date(value) for value in strict_scored["date"].tolist()]
     specs = arm_specs()
-    frames = {"strict": strict_scored, "placeholder": placeholder_scored}
-    trains = {"strict": strict_split.train, "placeholder": placeholder_split.train}
+    frames = {
+        "strict": strict_scored,
+        "placeholder": placeholder_scored,
+        "exclude_exact_t": exclude_scored,
+    }
+    trains = {
+        "strict": strict_split.train,
+        "placeholder": placeholder_split.train,
+        "exclude_exact_t": exclude_split.train,
+    }
     fitted_by_arm: dict[str, FittedBaseline] = {}
     trainer_by_arm: dict[str, str] = {}
     markets_by_arm: dict[str, dict[str, dict[str, object]]] = {}
@@ -1048,6 +1145,7 @@ def run_retrain(
         ("both", "injury"),
         ("both", "odds"),
         ("both_placeholder", "both"),
+        ("both_exclude_exact_t", "both"),
     )
     cluster_count: int | None = None
     for market in _MARKETS:
@@ -1109,10 +1207,16 @@ def run_retrain(
         raise RetrainError("bootstrap did not run")
     strict_scored_coverage = _coverage_block(strict_scored)
     placeholder_scored_coverage = _coverage_block(placeholder_scored)
+    exclude_scored_coverage = _coverage_block(exclude_scored)
     eligible: dict[str, bool] = {}
     reasons: dict[str, str] = {}
     for arm in specs:
-        coverage = placeholder_scored_coverage if arm.dataset == "placeholder" else strict_scored_coverage
+        if arm.dataset == "placeholder":
+            coverage = placeholder_scored_coverage
+        elif arm.dataset == "exclude_exact_t":
+            coverage = exclude_scored_coverage
+        else:
+            coverage = strict_scored_coverage
         ok, reason = _eligible(arm, fitted_by_arm[arm.name], coverage)
         eligible[arm.name] = ok
         reasons[arm.name] = reason
@@ -1131,10 +1235,17 @@ def run_retrain(
             "2024": _coverage_block(_regular_pregame(placeholder, 2024)),
             "2025": _coverage_block(_regular_pregame(placeholder, 2025)),
         },
+        "exclude_exact_t": {
+            "2024": _coverage_block(_regular_pregame(exclude_exact, 2024)),
+            "2025": _coverage_block(_regular_pregame(exclude_exact, 2025)),
+        },
     }
     season_2025 = by_season["strict"]["2025"]
+    exclude_2025 = by_season["exclude_exact_t"]["2025"]
     prop_share = season_2025.get("prop_line_share")
+    exclude_share = exclude_2025.get("prop_line_share")
     prop_share_value = float(prop_share) if isinstance(prop_share, (int, float)) else None
+    exclude_share_value = float(exclude_share) if isinstance(exclude_share, (int, float)) else None
     train_dates = [as_date(value) for value in strict_split.train["date"].tolist()]
     valid_dates = [as_date(value) for value in strict_split.validation["date"].tolist()]
     arms_out: dict[str, object] = {}
@@ -1175,6 +1286,7 @@ def run_retrain(
         "inputs": {
             "dataset": _path_text(dataset_path),
             "dataset_placeholder": _path_text(placeholder_path),
+            "dataset_exclude_props_at_t": _path_text(exclude_path),
             "dataset_injury": _path_text(injury_path),
         },
         "hyperparameters": {
@@ -1201,7 +1313,7 @@ def run_retrain(
         },
         "scored_row_rule": (
             "Validation rows where every catalog label is present and the "
-            "last-10/last-5 naive exists for every sum market. All five arms "
+            "last-10/last-5 naive exists for every sum market. All six arms "
             "and the naive mean use this same set."
         ),
         "arms": arms_out,
@@ -1209,20 +1321,26 @@ def run_retrain(
             "definition": (
                 "injury_share: rows with any non-missing official injury value. "
                 "game_odds_share: rows with any non-missing opening spread, total, "
-                "or implied points. prop_line_share: rows with any prop_line_<market> "
-                "strictly before T. A zero book count is not a game-odds value."
+                "or implied points. prop_line_share: rows with any prop_line_<market>. "
+                "On the strict export that is snapshot_at <= T. On the exclude "
+                "export, exact T is dropped. A zero book count is not a game-odds value."
             ),
             "by_season": by_season,
             "scored_strict": strict_scored_coverage,
             "scored_placeholder": placeholder_scored_coverage,
+            "scored_exclude_exact_t": exclude_scored_coverage,
             "by_arm_scored": {
                 arm.name: (
-                    placeholder_scored_coverage if arm.dataset == "placeholder" else strict_scored_coverage
+                    exclude_scored_coverage
+                    if arm.dataset == "exclude_exact_t"
+                    else placeholder_scored_coverage
+                    if arm.dataset == "placeholder"
+                    else strict_scored_coverage
                 )
                 for arm in specs
             },
         },
-        "props_placeholder_ticket": props_placeholder_worth_a_ticket(prop_share_value),
+        "prop_lines": prop_coverage_note(prop_share_value, exclude_share_value),
         "markets": market_payload,
     }
 
@@ -1232,7 +1350,7 @@ def render_report(payload: Mapping[str, object]) -> str:
     decision = payload["decision"]
     split = payload["split"]
     coverage = payload["coverage"]
-    ticket = payload["props_placeholder_ticket"]
+    ticket = payload["prop_lines"]
     if not isinstance(decision, dict) or not isinstance(split, dict) or not isinstance(coverage, dict):
         raise RetrainError("report payload is missing decision, split, or coverage")
     if not isinstance(ticket, dict):
@@ -1260,10 +1378,12 @@ def render_report(payload: Mapping[str, object]) -> str:
         ),
         "",
         (
-            f"Prop-line share on 2025-26 regular-season pregame rows: "
-            f"{ticket['season_2025_prop_line_share_strict']}. "
-            f"Worth a placeholder-style prop ticket: {ticket['worth_a_ticket']}. "
-            f"Threshold: {ticket['threshold']}."
+            f"Prop-line share on 2025-26 regular-season pregame rows, snapshot_at <= T: "
+            f"{ticket['season_2025_prop_line_share_default']}. "
+            f"Same rows with exact T excluded: "
+            f"{ticket['season_2025_prop_line_share_exclude_exact_t']}. "
+            f"Exactly-T stamp is load-bearing: {ticket['exact_t_is_load_bearing']}. "
+            f"Tip-admission ticket: {ticket['tip_admission_worth_a_ticket']}."
         ),
         "",
         "This process did not query a database. Real-database metrics are PENDING.",
@@ -1297,7 +1417,14 @@ def render_report(payload: Mapping[str, object]) -> str:
         parts = [f"- {market} {metric}"]
         naive_value = naive.get(metric)
         parts.append(f"naive {naive_value}")
-        for arm_name in ("box_score", "injury", "odds", "both", "both_placeholder"):
+        for arm_name in (
+            "box_score",
+            "injury",
+            "odds",
+            "both",
+            "both_placeholder",
+            "both_exclude_exact_t",
+        ):
             arm_block = block.get(arm_name)
             if not isinstance(arm_block, dict):
                 continue
@@ -1335,6 +1462,15 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         type=Path,
         help="Export built with --admit-placeholder-openers. Same rows. Game odds may differ.",
+    )
+    parser.add_argument(
+        "--dataset-exclude-props-at-t",
+        required=True,
+        type=Path,
+        help=(
+            "Export built with --include-prop-lines --exclude-props-at-T. "
+            "Same rows as --dataset. Only prop_line columns may differ."
+        ),
     )
     parser.add_argument(
         "--dataset-injury",
@@ -1390,6 +1526,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = run_retrain(
             load_dataset(args.dataset),
             load_dataset(args.dataset_placeholder),
+            load_dataset(args.dataset_exclude_props_at_t),
             cutoff=cutoff,
             cutoff_source=cutoff_source,
             injury=injury,
@@ -1399,6 +1536,7 @@ def main(argv: list[str] | None = None) -> int:
             code_version=args.code_version,
             dataset_path=args.dataset,
             placeholder_path=args.dataset_placeholder,
+            exclude_path=args.dataset_exclude_props_at_t,
             injury_path=args.dataset_injury,
         )
         write_metrics(payload, args.out)

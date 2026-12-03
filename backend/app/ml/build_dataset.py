@@ -37,9 +37,10 @@ That flag never admits a prop row.
 
 ``--include-prop-lines`` defaults off. Off leaves the Parquet columns
 unchanged and does not query ``player_prop_snapshots``. On adds one column
-per catalog market, ``prop_line_<market>``, using only snapshots strictly
-before T. Exactly T is out. The placeholder flag does not apply to those
-columns.
+per catalog market, ``prop_line_<market>``. A snapshot counts when
+``snapshot_at <= T``, the same comparison game odds use. Exactly T is in.
+A snapshot after T is out. ``--exclude-props-at-T`` defaults off and drops
+only the equal instant. The placeholder flag does not apply to those columns.
 
 This command does not write ``predictions`` and does not create a feature
 table. It is not imported by the API.
@@ -181,7 +182,8 @@ NULLABLE_BOOL_COLUMNS = ("is_home", "is_back_to_back", "is_starter")
 PROP_LINE_RULE = (
     "Off: prop lines are not columns and player_prop_snapshots is not read. "
     "On: one column per catalog market, the median book line whose snapshot_at "
-    "is strictly before T. Exactly T is out. A tip stamp is out. "
+    "is <= T, the same comparison as game odds. Exactly T is in. "
+    "A snapshot after T is out. --exclude-props-at-T drops the equal instant. "
     "The placeholder-opener flag does not admit prop rows."
 )
 
@@ -319,9 +321,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Add prop_line_<market> columns. Default: off, and the column list "
-            "does not change. A snapshot counts only when snapshot_at is strictly "
-            "before T. Exactly T is out. --admit-placeholder-openers does not "
-            "admit prop rows."
+            "does not change. A snapshot counts when snapshot_at <= T, the same "
+            "rule as game odds. Exactly T is in. A later snapshot is out. "
+            "--admit-placeholder-openers does not admit prop rows."
+        ),
+    )
+    parser.add_argument(
+        "--exclude-props-at-T",
+        action="store_true",
+        dest="exclude_props_at_t",
+        help=(
+            "With --include-prop-lines, drop a prop snapshot stamped exactly "
+            "at T. Default: off, so exactly T stays in. A snapshot after T "
+            "is out either way. This does not admit tip-stamped props."
         ),
     )
     return parser
@@ -707,6 +719,7 @@ def assemble_dataset(
     placeholder_era_source: str = "documented_default",
     include_prop_lines: bool = False,
     prop_snapshots: Sequence[PropSnapshot] = (),
+    exclude_props_at_t: bool = False,
 ) -> Dataset:
     """Build dataset rows from already loaded records.
 
@@ -758,10 +771,12 @@ def assemble_dataset(
             Stored in metadata. It does not change which rows match.
         include_prop_lines: Default false. False does not read
             ``prop_snapshots`` and does not add columns. True adds
-            ``prop_line_<market>`` from snapshots strictly before T.
+            ``prop_line_<market>`` from snapshots at or before T.
             ``admit_placeholder_openers`` is not applied to those snapshots.
         prop_snapshots: Prop rows. Ignored when ``include_prop_lines`` is
             false, including when the list is non-empty.
+        exclude_props_at_t: Default false. True drops snapshots whose
+            instant equals T. Requires ``include_prop_lines``.
 
     Returns:
         Kept rows and the metadata dict.
@@ -774,6 +789,11 @@ def assemble_dataset(
         raise DatasetError("injury coverage must be unknown or covered")
     if placeholder_era_source not in ("documented_default", "cli", "caller"):
         raise DatasetError("placeholder era source must be documented_default, cli, or caller")
+    if exclude_props_at_t and not include_prop_lines:
+        raise DatasetError(
+            "exclude_props_at_t requires include_prop_lines. "
+            "The default export does not read prop snapshots."
+        )
     era_before = (
         DEFAULT_PLACEHOLDER_ERA_BEFORE
         if placeholder_era_before is None
@@ -849,6 +869,7 @@ def assemble_dataset(
                         bdl_game_id=target.bdl_game_id,
                         bdl_player_id=target.bdl_player_id,
                         as_of=instant.as_of,
+                        exclude_exact_t=exclude_props_at_t,
                     )
                 )
             extra = [name for name in row if name not in active_set]
@@ -926,6 +947,7 @@ def assemble_dataset(
             era_source=placeholder_era_source,
         ),
         "include_prop_lines": include_prop_lines,
+        "exclude_props_at_t": exclude_props_at_t,
         "prop_line_features": list(prop_line_column_names()) if include_prop_lines else [],
         "prop_line_rule": PROP_LINE_RULE,
         "prop_line_non_null_rows": _prop_line_non_null_rows(kept) if include_prop_lines else 0,
@@ -1010,6 +1032,7 @@ async def export_dataset(
     placeholder_era_before: date | None = None,
     placeholder_era_source: str = "documented_default",
     include_prop_lines: bool = False,
+    exclude_props_at_t: bool = False,
 ) -> dict[str, object]:
     """Load one window and write Parquet plus metadata.
 
@@ -1017,6 +1040,8 @@ async def export_dataset(
     ``absence_source`` defaults to ``reported``. ``actual`` is the box-score
     stand-in export. It does not change the output column names.
     ``include_prop_lines`` defaults to false and does not query prop snapshots.
+    ``exclude_props_at_t`` defaults to false and only applies when prop lines
+    are included.
     """
     from app.ml.prop_lines import load_prop_line_snapshots
 
@@ -1071,6 +1096,7 @@ async def export_dataset(
         placeholder_era_source=placeholder_era_source,
         include_prop_lines=include_prop_lines,
         prop_snapshots=prop_snapshots,
+        exclude_props_at_t=exclude_props_at_t,
     )
     write_outputs(dataset, out)
     logger.info("wrote %s rows", dataset.metadata["row_count"])
@@ -1097,6 +1123,7 @@ def main(argv: list[str] | None = None) -> int:
                     "documented_default" if args.placeholder_era_before is None else "cli"
                 ),
                 include_prop_lines=args.include_prop_lines,
+                exclude_props_at_t=args.exclude_props_at_t,
             )
         )
     except (LoadError, DatasetError, OSError, ValueError) as exc:

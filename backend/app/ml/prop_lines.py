@@ -1,12 +1,15 @@
-"""Opt-in prop line for one player-game market, visible only strictly before T.
+"""Opt-in prop line for one player-game market.
 
 ``build_dataset`` calls this only when ``--include-prop-lines`` is set.
 The default export does not call it, and the default column list does not
 change. The placeholder-opener flag is not an argument here. A prop row
-stamped at tip, or stamped exactly at T, is not a feature.
+stamped after T, including a stamp at tip, is not a feature.
 
-The grade rule in ``baseline.line_visible_at_t`` is ``snapshot_at <= T``.
-This feature rule is stricter: ``snapshot_at < T``. Exactly T is out.
+``asof.py`` builds T and does not compare timestamps. Game odds use
+``row_is_visible``, which is ``snapshot_at <= T``. This feature uses that
+same comparison through ``line_visible_at_t``. Exactly T is in.
+``--exclude-props-at-T`` is a second switch, default off. On drops the
+equal instant and keeps only ``snapshot_at < T``.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from app.ml.baseline import KIND_RANK
+from app.ml.baseline import KIND_RANK, BaselineError, line_visible_at_t
 from app.ml.game_odds import median_value
 from app.ml.labels import CATALOG_MARKETS
 
@@ -84,19 +87,20 @@ def assert_prop_lines_opt_in(include_prop_lines: bool) -> None:
         )
 
 
-def _require_aware(value: datetime, name: str) -> None:
-    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-        raise PropLineError(f"{name} must be timezone-aware")
-
-
-def snapshot_strictly_before_t(
+def snapshot_visible_at_t(
     snapshot_at: datetime | None,
     as_of: datetime | None,
+    *,
+    exclude_exact_t: bool = False,
 ) -> bool:
-    """Return whether one prop snapshot is strictly before T.
+    """Return whether one prop snapshot may be a feature at T.
 
-    Exactly T is false. One microsecond before T is true. A missing
-    timestamp is false. Time zones are compared as UTC instants.
+    The comparison is ``line_visible_at_t``: ``snapshot_at <= T``. That is
+    the same rule ``row_is_visible`` uses for game odds. Exactly T is in.
+    One microsecond after T is out. A missing timestamp is out.
+
+    ``exclude_exact_t`` drops a snapshot whose UTC instant equals T and
+    keeps an earlier one. It does not admit a later snapshot.
 
     The placeholder-opener flag is not an argument. This function cannot
     admit a tip-stamped row.
@@ -106,9 +110,15 @@ def snapshot_strictly_before_t(
     """
     if snapshot_at is None or as_of is None:
         return False
-    _require_aware(snapshot_at, "snapshot_at")
-    _require_aware(as_of, "as_of")
-    return snapshot_at.astimezone(UTC) < as_of.astimezone(UTC)
+    try:
+        visible = line_visible_at_t(snapshot_at, as_of)
+    except BaselineError as exc:
+        raise PropLineError(str(exc)) from exc
+    if not visible:
+        return False
+    if exclude_exact_t and snapshot_at.astimezone(UTC) == as_of.astimezone(UTC):
+        return False
+    return True
 
 
 def _rank(row: PropSnapshot) -> tuple[datetime, int, float]:
@@ -119,7 +129,7 @@ def _rank(row: PropSnapshot) -> tuple[datetime, int, float]:
     return (row.snapshot_at, KIND_RANK[row.snapshot_kind], row.line)
 
 
-def median_prop_line_before_t(
+def median_prop_line_at_t(
     rows: Sequence[PropSnapshot],
     *,
     league: str,
@@ -127,13 +137,15 @@ def median_prop_line_before_t(
     bdl_player_id: int,
     market: str,
     as_of: datetime,
+    exclude_exact_t: bool = False,
 ) -> float | None:
-    """Return the median of the latest pre-T line per book for one market.
+    """Return the median of the latest visible line per book for one market.
 
     A row counts only when its market is ``market`` and
-    :func:`snapshot_strictly_before_t` is true. Each book keeps one row:
+    :func:`snapshot_visible_at_t` is true. Each book keeps one row:
     the latest timestamp, then closing over live over opening on a tie.
-    No eligible book returns None, not zero.
+    No eligible book returns None, not zero. ``exclude_exact_t`` drops
+    snapshots stamped exactly at T.
 
     Args:
         rows: Snapshots for any game. Other games, players, and markets
@@ -143,6 +155,7 @@ def median_prop_line_before_t(
         bdl_player_id: Player of the player-game.
         market: The row's own catalog market. Other markets are not read.
         as_of: T for this player-game.
+        exclude_exact_t: Drop snapshots whose instant equals T.
 
     Raises:
         PropLineError: a timestamp has no timezone, or a kind is not
@@ -156,7 +169,7 @@ def median_prop_line_before_t(
             continue
         if row.snapshot_kind not in KIND_RANK:
             raise PropLineError(f"unknown snapshot_kind {row.snapshot_kind!r}")
-        if not snapshot_strictly_before_t(row.snapshot_at, as_of):
+        if not snapshot_visible_at_t(row.snapshot_at, as_of, exclude_exact_t=exclude_exact_t):
             continue
         current = best.get(row.book_key)
         if current is None or _rank(row) > _rank(current):
@@ -171,21 +184,23 @@ def prop_line_feature_values(
     bdl_game_id: int,
     bdl_player_id: int,
     as_of: datetime,
+    exclude_exact_t: bool = False,
 ) -> dict[str, float | None]:
     """Return one prop-line column per catalog market for this player-game.
 
     Each column uses only that market's snapshots. A market with no line
-    strictly before T is None.
+    at or before T is None. ``exclude_exact_t`` also drops the equal instant.
     """
     values: dict[str, float | None] = {}
     for market in CATALOG_MARKETS:
-        values[prop_line_column(market)] = median_prop_line_before_t(
+        values[prop_line_column(market)] = median_prop_line_at_t(
             rows,
             league=league,
             bdl_game_id=bdl_game_id,
             bdl_player_id=bdl_player_id,
             market=market,
             as_of=as_of,
+            exclude_exact_t=exclude_exact_t,
         )
     return values
 
@@ -217,7 +232,7 @@ async def load_prop_line_snapshots(
     """Load prop snapshots for ``seasons``. The flag must be true.
 
     The cutoff is not applied here. :func:`prop_line_feature_values` keeps
-    a row only when its timestamp is strictly before that row's T.
+    a row when ``snapshot_at <= T``, unless the caller drops exact T.
 
     Raises:
         PropLineError: ``include_prop_lines`` is false.

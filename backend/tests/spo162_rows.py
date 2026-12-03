@@ -164,6 +164,17 @@ def placeholder_rows() -> list[dict[str, object]]:
     return rows
 
 
+def exclude_rows() -> list[dict[str, object]]:
+    """Strict rows with prop lines cleared, as if every stamp was exactly T."""
+    rows = []
+    for source in strict_rows():
+        row = dict(source)
+        for market in CATALOG_MARKETS:
+            row[f"prop_line_{market}"] = None
+        rows.append(row)
+    return rows
+
+
 def injury_rows() -> list[dict[str, object]]:
     """Strict rows with an official injury value on every row."""
     rows = []
@@ -183,6 +194,7 @@ def write_fixtures(directory: Path | None = None) -> Path:
     files = {
         "strict.json": strict_rows(),
         "placeholder.json": placeholder_rows(),
+        "exclude.json": exclude_rows(),
         "injury.json": injury_rows(),
     }
     for name, rows in files.items():

@@ -11,7 +11,14 @@ import pandas as pd
 import pytest
 
 from app.ml.baseline import BINARY_MARKETS, SUM_MARKETS, headline_feature_names
-from app.ml.build_dataset import OUTPUT_COLUMNS, assemble_dataset, build_parser, frame_from_rows, output_columns
+from app.ml.build_dataset import (
+    OUTPUT_COLUMNS,
+    DatasetError,
+    assemble_dataset,
+    build_parser,
+    frame_from_rows,
+    output_columns,
+)
 from app.ml.labels import CATALOG_MARKETS
 from app.ml.load import READ_QUERIES, ActualRecord, GameOddsRecord, GameRecord, StatRecord
 from app.ml.prop_lines import (
@@ -19,9 +26,9 @@ from app.ml.prop_lines import (
     PropLineError,
     PropSnapshot,
     load_prop_line_snapshots,
-    median_prop_line_before_t,
+    median_prop_line_at_t,
     prop_line_column_names,
-    snapshot_strictly_before_t,
+    snapshot_visible_at_t,
 )
 from app.ml.retrain_two_seasons import (
     MIN_VALIDATION_DATES,
@@ -34,7 +41,7 @@ from app.ml.retrain_two_seasons import (
     fit_arm_models,
     main,
     odds_feature_names,
-    props_placeholder_worth_a_ticket,
+    prop_coverage_note,
     run_retrain,
     shared_ready_mask,
     split_two_seasons,
@@ -46,6 +53,7 @@ from tests.spo162_rows import (
     catalog_is_complete,
     expected_points_mae,
     expected_triple_double_rate,
+    exclude_rows,
     injury_rows,
     placeholder_rows,
     strict_rows,
@@ -154,27 +162,28 @@ def test_catalog_fixture_covers_every_market() -> None:
     assert catalog_is_complete()
 
 
-def test_prop_line_is_kept_only_strictly_before_t() -> None:
-    """Exactly T is out. One microsecond before T is in. Tip is out."""
-    assert snapshot_strictly_before_t(T, T) is False
-    assert snapshot_strictly_before_t(T - timedelta(microseconds=1), T) is True
-    assert snapshot_strictly_before_t(T + timedelta(microseconds=1), T) is False
-    assert snapshot_strictly_before_t(TIP, T) is False
-    assert snapshot_strictly_before_t(None, T) is False
+def test_prop_line_matches_the_game_odds_clock() -> None:
+    """Exactly T is in by default. After T is always out. Exclusion drops exact T."""
+    after = T + timedelta(microseconds=1)
+    before = T - timedelta(microseconds=1)
+    assert snapshot_visible_at_t(T, T) is True
+    assert snapshot_visible_at_t(T, T, exclude_exact_t=True) is False
+    assert snapshot_visible_at_t(before, T) is True
+    assert snapshot_visible_at_t(before, T, exclude_exact_t=True) is True
+    assert snapshot_visible_at_t(after, T) is False
+    assert snapshot_visible_at_t(after, T, exclude_exact_t=True) is False
+    assert snapshot_visible_at_t(TIP, T) is False
+    assert snapshot_visible_at_t(TIP, T, exclude_exact_t=True) is False
+    assert snapshot_visible_at_t(None, T) is False
     rows = [
         _prop("draftkings", T - timedelta(hours=1), 10),
         _prop("draftkings", T, 99),
-        _prop("fanduel", T - timedelta(seconds=1), 12),
+        _prop("fanduel", before, 12),
         _prop("fanduel", TIP, 50),
     ]
-    assert median_prop_line_before_t(
-        rows,
-        league="nba",
-        bdl_game_id=1,
-        bdl_player_id=237,
-        market="player_points",
-        as_of=T,
-    ) == 11
+    kept = dict(league="nba", bdl_game_id=1, bdl_player_id=237, market="player_points", as_of=T)
+    assert median_prop_line_at_t(rows, **kept) == 55.5
+    assert median_prop_line_at_t(rows, exclude_exact_t=True, **kept) == 11
 
 
 def test_assemble_drops_tip_stamped_props_even_when_the_placeholder_flag_is_on() -> None:
@@ -213,8 +222,51 @@ def test_assemble_drops_tip_stamped_props_even_when_the_placeholder_flag_is_on()
     row = flagged.rows[0]
     assert row["opening_books"] == 1
     assert row["opening_spread_home"] == -3
-    assert row["prop_line_player_points"] == 11
+    assert row["prop_line_player_points"] == 55.5
     assert row["prop_line_player_rebounds"] is None
+    dropped = assemble_dataset(
+        [_game()],
+        [_stat()],
+        _actuals(),
+        season_start=2025,
+        season_end=2025,
+        git_head="spo162",
+        odds=odds,
+        admit_placeholder_openers=True,
+        placeholder_era_before=date(2026, 1, 1),
+        placeholder_era_source="caller",
+        include_prop_lines=True,
+        exclude_props_at_t=True,
+        prop_snapshots=props,
+    )
+    assert dropped.rows[0]["opening_books"] == 1
+    assert dropped.rows[0]["prop_line_player_points"] == 11
+    tip_only = assemble_dataset(
+        [_game()],
+        [_stat()],
+        _actuals(),
+        season_start=2025,
+        season_end=2025,
+        git_head="spo162",
+        odds=odds,
+        admit_placeholder_openers=True,
+        placeholder_era_before=date(2026, 1, 1),
+        placeholder_era_source="caller",
+        include_prop_lines=True,
+        prop_snapshots=[_prop("draftkings", TIP, 50)],
+    )
+    assert tip_only.rows[0]["prop_line_player_points"] is None
+    with pytest.raises(DatasetError, match="include_prop_lines"):
+        assemble_dataset(
+            [_game()],
+            [_stat()],
+            _actuals(),
+            season_start=2025,
+            season_end=2025,
+            git_head="spo162",
+            include_prop_lines=False,
+            exclude_props_at_t=True,
+        )
     assert set(row) == set(output_columns(True))
     frame = frame_from_rows(flagged.rows)
     assert list(frame.columns) == list(output_columns(True))
@@ -246,6 +298,7 @@ def test_default_parser_leaves_prop_lines_off_and_the_allow_list_rejects_them() 
         ["--dsn-env", "ML_DATABASE_URL", "--seasons", "2024:2025", "--out", "x.parquet"]
     )
     assert args.include_prop_lines is False
+    assert args.exclude_props_at_t is False
     with pytest.raises(SourceError, match="player_prop_snapshots"):
         require_feature_source("player_prop_snapshots")
     for sql in READ_QUERIES:
@@ -300,6 +353,7 @@ def test_hand_metrics_match_the_training_mean() -> None:
     payload = run_retrain(
         _frame(strict_rows()),
         _frame(placeholder_rows()),
+        _frame(exclude_rows()),
         cutoff=date.fromisoformat(CUTOFF),
         seed=162,
         draws=40,
@@ -320,7 +374,15 @@ def test_hand_metrics_match_the_training_mean() -> None:
     points = payload["markets"]["player_points"]
     mae = expected_points_mae()
     assert mae == 10
-    for arm_name in ("box_score", "injury", "odds", "both", "both_placeholder", "naive_last10"):
+    for arm_name in (
+        "box_score",
+        "injury",
+        "odds",
+        "both",
+        "both_placeholder",
+        "both_exclude_exact_t",
+        "naive_last10",
+    ):
         block = points[arm_name]
         assert block["mae"] == pytest.approx(mae)
         assert block["mae_row_count"] == 4
@@ -355,11 +417,20 @@ def test_hand_metrics_match_the_training_mean() -> None:
     assert coverage["scored_placeholder"]["game_odds_share"] == 1
     assert coverage["scored_strict"]["injury_share"] == pytest.approx(0.5)
     assert coverage["scored_strict"]["prop_line_share"] == 1
+    assert coverage["scored_exclude_exact_t"]["prop_line_share"] == 0
     assert coverage["by_season"]["strict"]["2024"]["injury_share"] == 1
+    assert coverage["by_season"]["strict"]["2024"]["prop_line_share"] == 1
+    assert coverage["by_season"]["exclude_exact_t"]["2024"]["prop_line_share"] == 0
     assert coverage["by_season"]["strict"]["2025"]["prop_line_share"] == 1
+    assert coverage["by_season"]["exclude_exact_t"]["2025"]["prop_line_share"] == 0
     assert coverage["by_season"]["strict"]["2025"]["game_odds_share"] == 0
     assert coverage["by_season"]["placeholder"]["2025"]["game_odds_share"] == 1
-    assert payload["props_placeholder_ticket"]["worth_a_ticket"] is False
+    note = payload["prop_lines"]
+    assert note["tip_admission_worth_a_ticket"] is False
+    assert note["exact_t_is_load_bearing"] is True
+    assert "prop_line_player_points" not in payload["arms"]["both_exclude_exact_t"]["features_actually_fit"]
+    assert payload["decision"]["exclude_exact_t_needs_ticket"] is False
+    assert payload["decision"]["exclude_props_at_t_stays_off"] is True
     assert payload["decision"]["placeholder_flag_stays_off"] is True
     assert payload["decision"]["production_flags_changed"] is False
     text = json.dumps(payload)
@@ -402,7 +473,17 @@ def test_choose_baseline_follows_the_prewritten_rule() -> None:
     tie = _tie()
     loss = _loss()
     base = {"versus_naive": tie, "versus_box_score": tie, "versus_injury": tie, "versus_odds": tie, "versus_both": tie}
-    eligible = {name: True for name in ("box_score", "injury", "odds", "both", "both_placeholder")}
+    eligible = {
+        name: True
+        for name in (
+            "box_score",
+            "injury",
+            "odds",
+            "both",
+            "both_placeholder",
+            "both_exclude_exact_t",
+        )
+    }
 
     def _decide(cluster: int, **arms: dict[str, dict[str, float]]) -> dict[str, object]:
         comparisons = {name: _arm_markets(refs) for name, refs in arms.items()}
@@ -498,12 +579,28 @@ def test_choose_baseline_follows_the_prewritten_rule() -> None:
     assert gained["placeholder_gain_needs_ticket"] is True
     assert gained["selected_arm"] == "box_score"
 
+    dropped_t = _decide(
+        20,
+        injury=base,
+        odds=base,
+        both=base,
+        both_placeholder=base,
+        both_exclude_exact_t={**base, "versus_both": win},
+        box_score=base,
+    )
+    assert dropped_t["code"] == "keep_box_score"
+    assert dropped_t["exclude_exact_t_needs_ticket"] is True
+    assert dropped_t["selected_arm"] == "box_score"
+    assert dropped_t["exclude_props_at_t_stays_off"] is True
 
-def test_prop_ticket_threshold_is_below_twenty_percent() -> None:
-    assert props_placeholder_worth_a_ticket(0.19)["worth_a_ticket"] is True
-    assert props_placeholder_worth_a_ticket(0.20)["worth_a_ticket"] is False
-    assert props_placeholder_worth_a_ticket(0.0)["worth_a_ticket"] is True
-    assert props_placeholder_worth_a_ticket(None)["worth_a_ticket"] is None
+
+def test_prop_coverage_note_does_not_ask_for_a_tip_flag() -> None:
+    load_bearing = prop_coverage_note(1.0, 0.19)
+    assert load_bearing["tip_admission_worth_a_ticket"] is False
+    assert load_bearing["exact_t_is_load_bearing"] is True
+    steady = prop_coverage_note(0.5, 0.4)
+    assert steady["exact_t_is_load_bearing"] is False
+    assert prop_coverage_note(None, 0.0)["exact_t_is_load_bearing"] is None
 
 
 def test_cli_writes_aggregate_files(tmp_path: Path) -> None:
@@ -516,6 +613,8 @@ def test_cli_writes_aggregate_files(tmp_path: Path) -> None:
             str(directory / "strict.json"),
             "--dataset-placeholder",
             str(directory / "placeholder.json"),
+            "--dataset-exclude-props-at-t",
+            str(directory / "exclude.json"),
             "--dataset-injury",
             str(directory / "injury.json"),
             "--cutoff",
@@ -550,10 +649,12 @@ def test_cli_writes_aggregate_files(tmp_path: Path) -> None:
         "odds",
         "both",
         "both_placeholder",
+        "both_exclude_exact_t",
     ]
 
 
 def test_checked_in_fixtures_match_the_builder() -> None:
     assert json.loads((FIXTURE_DIR / "strict.json").read_text(encoding="utf-8")) == strict_rows()
     assert json.loads((FIXTURE_DIR / "placeholder.json").read_text(encoding="utf-8")) == placeholder_rows()
+    assert json.loads((FIXTURE_DIR / "exclude.json").read_text(encoding="utf-8")) == exclude_rows()
     assert json.loads((FIXTURE_DIR / "injury.json").read_text(encoding="utf-8")) == injury_rows()
