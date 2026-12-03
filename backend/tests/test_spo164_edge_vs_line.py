@@ -729,7 +729,11 @@ def test_real_results_replace_the_pending_section() -> None:
     assert "would-be picks excluded" in text
     assert "7 to 43 dates per fold" in text
     assert "0 of 39,524 rows have a non-zero who-is-out value" in text
+    assert "`injury_report_missing` is non-zero on 105 of 39,524 training rows" in text
     assert "49 of 63 market-folds" in text
+    assert "The 63 leaves out blocks." in text
+    assert "The model MAE is 1.1336 and the last-10 mean is 1.1306" in text
+    assert "Points picks go from 2,999 in the earlier run to 250 here." in text
     assert "median taken-side price is -165" in text
     assert "0 cells differed on re-export" in text
     assert "| points | 250 | 37 |" in text

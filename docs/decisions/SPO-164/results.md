@@ -39,7 +39,7 @@ Rows whose median line no book posted are excluded, so pick counts and ROI descr
 | points_assists | 622 | 39 | 48.9% [44.7%, 52.4%] | -8.8% [-16.7%, -2.3%] | 1114 | 314 | 5.74 / 5.41 / 5.80 | no |
 | rebounds_assists | 825 | 37 | 52.8% [50.3%, 55.7%] | -2.2% [-7.2%, 3.1%] | 781 | 113 | 2.92 / 2.81 / 2.97 | no |
 | points_rebounds_assists | 147 | 35 | 49.7% [43.2%, 59.1%] | -8.4% [-20.4%, 9.0%] | 832 | 31 | 6.49 / 6.08 / 6.54 | no |
-| threes | 252 | 32 | 60.7% [56.1%, 66.9%] | -2.2% [-10.0%, 7.5%] | 83 | 1 | 1.13 / 1.14 / 1.13 | no |
+| threes | 252 | 32 | 60.7% [56.1%, 66.9%] | -2.2% [-10.0%, 7.5%] | 83 | 1 | 1.1336 / 1.14 / 1.1306 | no |
 | steals | 745 | 33 | 55.3% [51.8%, 58.6%] | -15.7% [-21.2%, -10.5%] | 84 | 6 | 0.80 / 0.83 / 0.82 | no |
 | blocks | 0 | 0 | n/a | n/a | 0 | 0 | n/a | no |
 
@@ -55,15 +55,15 @@ Per-fold chosen margins (0 / 0.5 / 1 × training residual SD; E = grid edge):
 | 6 | 2026-03-10..2026-03-16 | 2026-03-09 | 5.690 (1.00σ)E | 2.367 (1.00σ)E | 1.695 (1.00σ)E | 6.822 (1.00σ)E | 6.239 (1.00σ)E | 3.222 (1.00σ)E | 7.398 (1.00σ)E | 1.174 (1.00σ)E | 0.875 (1.00σ)E | 0.000 (0.00σ)E |
 | 7 | 2026-03-17..2026-03-22 | 2026-03-16 | 5.685 (1.00σ)E | 2.367 (1.00σ)E | 1.702 (1.00σ)E | 6.827 (1.00σ)E | 0.000 (0.00σ)E | 3.227 (1.00σ)E | 7.391 (1.00σ)E | 1.178 (1.00σ)E | 0.438 (0.50σ) | 0.000 (0.00σ)E |
 
-49 of 63 market-folds chose a margin at the edge of the 0 / 0.5 / 1 sigma grid, and the held-out samples are small (median 80 picks). The result is that an edge was not demonstrated. It was not disproved. Changing the grid is out of scope for this PR.
+49 of 63 market-folds chose a margin at the edge of the 0 / 0.5 / 1 sigma grid, and the held-out samples are small (median 80 picks). The 63 leaves out blocks. Blocks are marked E on all 7 folds. The result is that an edge was not demonstrated. It was not disproved. Changing the grid is out of scope for this PR.
 
-39,419 of 39,524 training rows have a non-null injury value, but 0 of 39,524 rows have a non-zero who-is-out value; only unmatched_listed_n varies. No injury effect is claimed. Injury rows still do not have player ids.
+39,419 of 39,524 training rows have a non-null injury value, but 0 of 39,524 rows have a non-zero who-is-out value. `injury_report_missing` is non-zero on 105 of 39,524 training rows. `unmatched_listed_n` also varies. No injury effect is claimed. Injury rows still do not have player ids.
 
-Threes are expensive favorites, not cheap overs. The walk-forward pool is 252 picks, hit rate 60.7% [56.1%, 66.9%], ROI -2.2% [-10.0%, 7.5%]. The median taken-side price is -165, and the break-even hit rate at that price is 62.3%. Overs hit 57.5% (ROI -7.4%). Unders hit 66.3% on 92 picks (ROI +6.9% [-6.2%, +19.0%], not significant). The hit-rate interval clears 52.4%, and the ROI interval does not, so threes stay ineligible.
+Threes are expensive favorites, not cheap overs. The walk-forward pool is 252 picks, hit rate 60.7% [56.1%, 66.9%], ROI -2.2% [-10.0%, 7.5%]. The median taken-side price is -165, and the break-even hit rate at that price is 62.3%. Overs hit 57.5% (ROI -7.4%). Unders hit 66.3% on 92 picks (ROI +6.9% [-6.2%, +19.0%], not significant). The hit-rate interval clears 52.4%, and the ROI interval does not, so threes stay ineligible. The model MAE is 1.1336 and the last-10 mean is 1.1306, so the model is slightly worse.
 
 These numbers were reproduced independently: 0 cells differed on re-export, and all 10 markets and 63 fold margins match. No eligibility decision flips across 10 other seeds.
 
-Versus the earlier real run at b612f16, eligibility is unchanged. Pick counts move with the new per-market scaled margin (combo markets shrink; assists grows because several folds choose margin 0). Lined rows whose median line was not posted are new in this run and are largest on the combo markets.
+Points picks go from 2,999 in the earlier run to 250 here. Assists folds 1 through 5 picked margin 0. The largest unposted-line skips are on the combo markets.
 
 From `backend/`:
 

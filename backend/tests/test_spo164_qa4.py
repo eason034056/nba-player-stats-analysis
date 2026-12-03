@@ -54,7 +54,7 @@ def _edge_commands(text: str) -> list[str]:
 
 
 def test_real_run_command_parses_and_names_from_database() -> None:
-    """results.md:42 supplies the flag the CLI requires. The :52 note says so."""
+    """The Real database section supplies the flag the CLI requires."""
     text = _RESULTS.read_text()
     assert "That run passes `--from-database`." in text
     assert "Omit `--synthetic`" not in text
@@ -110,7 +110,8 @@ def _fold_margins(frame: pd.DataFrame) -> list[tuple[str, float, tuple[str, ...]
         detail = fold["margin_detail_by_market"]["player_points"]
         assert fold["margin_by_market"]["player_points"] == pytest.approx(detail["margin"])
         assert detail["grid"]
-        assert detail["margin"] == pytest.approx(detail["margin"])
+        nearest_grid_value = min(detail["grid"], key=lambda point: abs(float(point) - float(detail["margin"])))
+        assert detail["margin"] == pytest.approx(nearest_grid_value)
         low = min(detail["grid"])
         high = max(detail["grid"])
         on_edge = math.isclose(detail["margin"], low, abs_tol=1e-9) or math.isclose(
