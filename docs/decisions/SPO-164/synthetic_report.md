@@ -19,16 +19,17 @@ No injury effect is claimed.
 ## Walk-forward (this sets eligible)
 
 Test weeks scored: 2.
-player_points: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
-player_rebounds: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
-player_assists: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
-player_threes: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 0.0000. Always-under hit rate 1.0000. Corr(prediction, line) null.
-player_steals: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 0.0000. Always-under hit rate 1.0000. Corr(prediction, line) null.
-player_blocks: hit rate null [null, null], ROI null [null, null], picks 0, dates 0, eligible False. Always-over hit rate null. Always-under hit rate null. Corr(prediction, line) null.
-player_points_rebounds: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
-player_points_assists: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
-player_rebounds_assists: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
-player_points_rebounds_assists: hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
+Each market's margin is 0, 0.5, or 1 times that market's training residual SD, chosen on the later training dates only. A test date is not used. A value on either end of that grid is marked.
+player_points: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
+player_rebounds: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
+player_assists: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
+player_threes: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 0.0000. Always-under hit rate 1.0000. Corr(prediction, line) null.
+player_steals: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 0.0000. Always-under hit rate 1.0000. Corr(prediction, line) null.
+player_blocks: margin 0.0000, grid edge False, unposted-line skips 0, hit rate null [null, null], ROI null [null, null], picks 0, dates 0, eligible False. Always-over hit rate null. Always-under hit rate null. Corr(prediction, line) null.
+player_points_rebounds: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
+player_points_assists: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
+player_rebounds_assists: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
+player_points_rebounds_assists: margin 0.0000, grid edge True, unposted-line skips 0, hit rate 1.0000 [1.0000, 1.0000], ROI 0.9091 [0.9091, 0.9091], picks 20, dates 2, eligible False. Always-over hit rate 1.0000. Always-under hit rate 0.0000. Corr(prediction, line) 0.0000.
 
 ## SPO-162 split, real-opener subset (reported, not the eligible flag)
 

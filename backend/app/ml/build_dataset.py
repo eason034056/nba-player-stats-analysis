@@ -131,6 +131,8 @@ from app.ml.placeholder_openers import (
 )
 from app.ml.prop_lines import (
     PropSnapshot,
+    prop_book_quote_values,
+    prop_book_quotes_column_names,
     prop_line_column_names,
     prop_line_feature_values,
     prop_over_odds_column,
@@ -200,8 +202,8 @@ def output_columns(
 
     The default is :data:`OUTPUT_COLUMNS`. ``include_prop_lines`` appends
     ``prop_line_<market>`` after the labels. ``include_prop_prices`` appends
-    the two American prices after those lines. Neither flag reorders the
-    default columns. Prices require lines.
+    the two American prices after those lines, then one JSON quote list per
+    market. Neither flag reorders the default columns. Prices require lines.
 
     Raises:
         DatasetError: prices are requested while lines are off.
@@ -215,7 +217,7 @@ def output_columns(
         return OUTPUT_COLUMNS
     columns = OUTPUT_COLUMNS + prop_line_column_names()
     if include_prop_prices:
-        columns = columns + prop_price_column_names()
+        columns = columns + prop_price_column_names() + prop_book_quotes_column_names()
     return columns
 
 
@@ -918,6 +920,16 @@ def assemble_dataset(
                 if include_prop_prices:
                     row.update(
                         prop_price_feature_values(
+                            prop_rows,
+                            league=target.league,
+                            bdl_game_id=target.bdl_game_id,
+                            bdl_player_id=target.bdl_player_id,
+                            as_of=instant.as_of,
+                            exclude_exact_t=exclude_props_at_t,
+                        )
+                    )
+                    row.update(
+                        prop_book_quote_values(
                             prop_rows,
                             league=target.league,
                             bdl_game_id=target.bdl_game_id,

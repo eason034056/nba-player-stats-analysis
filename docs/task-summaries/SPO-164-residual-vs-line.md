@@ -30,14 +30,14 @@ Written in the protocol before the fixture numbers. `build_dataset` can export t
 |---|---|
 | `output_columns` / `assemble_dataset` / `frame_from_rows` / `export_dataset` | `--include-prop-prices` defaults off and requires `--include-prop-lines`. Default column list stays `OUTPUT_COLUMNS`. |
 | `PROP_SNAPSHOT_SQL` | Unchanged. Price SQL is a second string used only when the price flag is on. |
-| `median_prop_line_at_t` | Same books and same median. It now shares `_best_visible_books` with the price median. |
+| `median_prop_line_at_t` / `median_prop_prices_at_t` | Unchanged. Still the median line and the median of raw American odds. Not called by services, routes, or daily picks. |
 | `split_two_seasons` | Still the SPO-162 cutoff. A non-`nba` league now raises. |
 | `train_baseline.py`, `ablation_injury.py`, `baseline.py` | Not edited. This study does not call `headline_feature_names` or `fit_arm`. |
 | `data/model_eligibility.json`, `docs/progress.md` | Not edited. |
 
 ## Summary
 
-`python -m app.ml.edge_vs_line` fits a stat model that never sees the prop line, then bets over or under when `prediction - line` clears a margin chosen on training rows only. Hit rate, ROI at the posted side price, date-clustered intervals, and the eligibility candidate are one reusable function. The feature allow-list is one function, `line_free_feature_names`. The checked-in numbers are a synthetic fixture. Every market is ineligible. No real-database metric is in this change.
+`python -m app.ml.edge_vs_line` fits a stat model that never sees the prop line, then bets over or under when `prediction - line` clears a margin. That margin is chosen per market on the later training dates, in units of that market's training residual SD, and the test week is scored after a refit. A pick's price comes from books that posted that exact line. Hit rate, ROI, date-clustered intervals, and the eligibility candidate are one reusable function. The feature allow-list is one function, `line_free_feature_names`. The checked-in numbers are a synthetic fixture. Every market is ineligible. No real-database metric is in this change.
 
 ## Changes
 
@@ -46,7 +46,7 @@ Written in the protocol before the fixture numbers. `build_dataset` can export t
 | Feature guard | `backend/app/ml/line_free.py` | Allow-list and `assert_line_free_features`. |
 | Pick evaluator | `backend/app/ml/edge_picks.py` | Margin, hit rate, ROI, date-clustered intervals, eligibility candidate. |
 | Study | `backend/app/ml/edge_vs_line.py` | SPO-162 split plus weekly walk-forward. No database. |
-| Prices | `backend/app/ml/prop_lines.py`, `backend/app/ml/build_dataset.py` | Opt-in side prices, same clock as the line. Default columns unchanged. |
+| Prices | `backend/app/ml/prop_lines.py`, `backend/app/ml/build_dataset.py` | Opt-in side prices, same clock as the line. `prices_at_posted_line` is new and is the study's price. `median_prop_prices_at_t` is unchanged. Default columns unchanged. |
 | League | `backend/app/ml/retrain_two_seasons.py` | `split_two_seasons` requires `league == "nba"`. |
 | Fixture | `backend/tests/fixtures/spo164/dataset.json`, `backend/tests/spo164_rows.py` | Made-up rows. Player ids start at 900001. |
 | Tests | `backend/tests/test_spo164_edge_vs_line.py` | Guard, leak correlation, train-only margin, walk-forward dates, clustered bootstrap, eligibility, Holm, league, price clock. |
@@ -58,9 +58,9 @@ SPO-162's both-arm correlation with the line was 0.986, so a model that can see 
 
 ## Tests
 
-From `backend/`. The SPO-164 files do not open a database, so they were run with `DATABASE_URL=""`, which skips database tests: `tests/test_spo164_qa3.py` 9 passed, `tests/test_spo164_qa2.py` 9 passed, `tests/test_spo164_qa_pr150.py` 15 passed, `tests/test_spo164_edge_vs_line.py` 17 passed. The default-column check reads `backend/tests/fixtures/spo164_base_dev_columns.json`. That file is the column tuple and the line SQL from commit `19b7725`. The test does not call git and does not use the network.
+From `backend/`. The SPO-164 files do not open a database, so they were run with `DATABASE_URL=""`, which skips database tests: `tests/test_spo164_qa3.py` 9 passed, `tests/test_spo164_qa2.py` 9 passed, `tests/test_spo164_qa_pr150.py` 15 passed, `tests/test_spo164_edge_vs_line.py` 21 passed. The default-column check reads `backend/tests/fixtures/spo164_base_dev_columns.json`. That file is the column tuple and the line SQL from commit `19b7725`. The test does not call git and does not use the network.
 
-The full suite needs a throwaway database. The command is `DATABASE_URL=postgresql://<user>@localhost:<port>/<throwaway_db> python3 -m pytest` from `backend/`. Do not use port 5434, and do not write a real password into this file. An empty `DATABASE_URL` skips database tests and makes the SPO-160 CLI tests dial port 5432. On a throwaway Postgres 16 the full suite was **2333 passed, 17 skipped, 4 xfailed, 0 failed**. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed on the edited modules.
+The full suite needs a throwaway database. The command is `DATABASE_URL=postgresql://<user>@localhost:<port>/<throwaway_db> python3 -m pytest` from `backend/`. Do not use port 5434, and do not write a real password into this file. An empty `DATABASE_URL` skips database tests and makes the SPO-160 CLI tests dial port 5432. On a throwaway Postgres 16 the full suite was **2337 passed, 17 skipped, 4 xfailed, 0 failed**. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed on the edited modules.
 
 ### Mutation checks
 
@@ -74,6 +74,8 @@ Each edit was restored before the suite above.
 | Default columns match the vendored base text | one column name in `spo164_base_dev_columns.json` was changed | `test_default_columns_and_line_sql_match_base_dev` failed on the column tuple, then passed again after the name was restored |
 | A stored injury zero counts, and the missing-report flag does not | coverage went back to counting only non-zero values, and `injury_report_missing` counted again | `test_injury_coverage_should_count_a_stored_zero_and_not_the_missing_flag` failed, then passed after the count was restored |
 | A documented edge command passes exactly one origin flag | `--from-database` was removed from the real-run command in `results.md` | `test_every_documented_cli_command_passes_one_origin_flag` failed on `results.md`, then passed after the flag was restored |
+| The margin is chosen on the later dates, not the fit dates | `selection_dates` was filled from the early fit dates | `test_walk_forward_margin_dates_exclude_the_test_week_and_the_fit_dates` failed, then passed after the held-out dates were restored |
+| A price uses only books that posted the bet line | the line filter was removed, so every book was included | `test_posted_line_price_uses_probability_and_skips_a_line_nobody_posted` and `test_prediction_table_drops_a_line_no_book_posted` failed, then passed after the filter was restored |
 
 ### CLI fixture summary
 
@@ -103,7 +105,7 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 | Fixture command end to end, summary pasted above | Yes |
 | Blast-radius table | Yes, this file |
 | Mutation of two guards, then restore | Yes |
-| Full backend suite | Yes, on a throwaway Postgres. 2333 passed, 17 skipped, 4 xfailed, 0 failed. The documented command uses a placeholder host, not a real password |
+| Full backend suite | Yes, on a throwaway Postgres. 2337 passed, 17 skipped, 4 xfailed, 0 failed. The documented command uses a placeholder host, not a real password |
 
 ## 每個函式的字面意思與用法
 
@@ -127,7 +129,7 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 - `assign_picks(predictions, margin=0, force_side=None)`：assign 是「指派」。`side` 為 1 是大分，-1 是小分，0 是不下注。邊界剛好等於 margin 不下。`force_side` 設成 `"over"` 或 `"under"` 時忽略模型，用來算永遠買大、永遠買小。
 - `date_cluster_bootstrap_mean(dates, values, draws, seed, null_threshold=None)`：同一天的列合成一個 cluster，再對天重抽。回傳點估計、2.5 與 97.5 百分位、以及「平均數小於等於門檻」的單側 p 值。不回傳每一抽的原始值。只有一天時，區間等於點估計。
 - `summarize_picks(picks, draws, seed)`：summarize 是「彙總已經決定的注」。平手（實際值剛好等於盤口）不進命中率也不進 ROI。價格絕對值小於 100 的注仍算命中率與注數，但不進 ROI。沒有任何有價格的注時 ROI 是 null。
-- `choose_margin(predictions, grid=(0.0, 0.5, 1.0))`：只吃訓練列。ROI 最高者勝，平手看命中率，再平手取較小的 margin。沒有任何格子有可計價的注時，margin 是 0。這個函式沒有測試集參數。
+- `choose_margin(predictions, grid=(0.0, 0.5, 1.0))`：只吃呼叫者傳入的列。ROI 最高者勝，平手看命中率，再平手取較小的 margin。沒有任何格子有可計價的注時，margin 是 0。這個函式沒有測試集參數。研究流程傳入的 grid 是該玩法殘差標準差的倍數，不是固定的 0、0.5、1 分。
 - `evaluate_edge_picks(predictions, train_mask=None, margin=None, ...)`：給另一個研究用的入口。`train_mask` 為 True 的列只用來選 margin。已經有 margin 就不要重選。兩個都不傳會丟錯。回傳裡的 `candidate` 含 `ticket_id`、`hit_rate`、`roi`、區間、`n_dates`、`n_picks`、`recorded_at`、`eligible`、`margin`。
 
 ### `edge_vs_line.py`：這一張票的兩種切分
@@ -138,7 +140,14 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 - `training_and_test_masks(dates, test_start, test_end)`：訓練是嚴格早於 `test_start` 的日期。測試是 `test_start` 到 `test_end`，兩端都含。若訓練日的最大值不早於測試日的最小值，就丟錯。
 - `fit_edge_models(train, seed)`：只擬合總分型玩法。二元玩法（double-double、triple-double）不擬合。超參數與 `fit_baseline` 相同，`min_samples_leaf` 是 20，不做搜尋。
 - `predict_market(fit, frame, market)`：沒有模型時回傳全是 NaN，之後就不會形成注。
-- `prediction_table(frame, market, predicted)`：把資料集的日期、盤口、實際值、兩邊價格排成 `evaluate_edge_picks` 要的六欄。
+- `split_training_dates(dates)`：split 是「切開」。把不重複的日期排序，前面約 80%（無條件捨去）拿去擬合，後面約 20% 拿來選 margin。只有一天時後面是空的。兩天以上時後面至少留一天。不要把測試日傳進來。
+- `training_residual_sd(actual, predicted)`：residual 是實際值減預測，SD 是樣本標準差。這是早期擬合列上的尺度。少於兩筆或標準差是 0 時回傳 None。
+- `scaled_margin_grid(residual_sd)`：scaled 是「按尺度放大」。格子是 0、0.5 倍、1 倍的殘差標準差。沒有標準差時格子只有 0。
+- `margin_hit_grid_edge(margin, grid, scaled)`：hit grid edge 是「選到格子的兩端」。scaled 為真且選中的值貼著最小或最大格時回傳 True。
+- `choose_scaled_margin(early_fit, early, held_out, market)`：用早期模型在 `early` 上算殘差標準差，再只在 `held_out` 上呼叫 `choose_margin`。測試日不能在這兩個框裡。選完之後，呼叫者要在完整訓練窗上重新擬合，再把這個 margin 套到測試週。
+- `prediction_table(frame, market, predicted)`：把資料集的日期、盤口、實際值、兩邊價格排成 `evaluate_edge_picks` 要的六欄。若該列有 `prop_book_quotes_<market>`，價格改由貼出同一條盤口的莊家決定。沒有莊家貼出這條線時，這列的線被清掉，`unposted_line_skip` 是 1。
+- `prices_at_posted_line(books, bet_line)`：prices 是價格，posted line 是「有莊家實際開出的那一條線」。只留下 `line` 等於 `bet_line` 的莊家。每一家的美式賠率先換成隱含機率，取中位數，再換回美式賠率。沒有任何莊家貼出這條線時，第三個回傳值是 False，呼叫者要跳過這注。這個函式不改 `median_prop_prices_at_t`。
+- `book_quotes_at_t(...)`：quotes 是各莊家自己的線和價格，編成 JSON。`build_dataset` 在 `--include-prop-prices` 開啟時把它寫進 `prop_book_quotes_<market>`。它不是模型特徵。
 - `injury_coverage(frame)`：數傷病覆蓋。欄位有存數字就算，包含 0。空白不算。只有 `injury_report_missing` 這個旗標不算。`Available` 對應的 `p_out` 0 算有值。計數的鍵是 `rows_with_recorded_injury_value`，因為 0 也算。`claim_injury_effect` 固定是 False。
 - `run_edge_study(...)`：跑完 regime (a) 與 regime (b)。`eligible` 只看 walk-forward 合併後的池。`synthetic` 沒有預設值，呼叫時必須傳。為真時 `ran_against_database` 是 false、`real_database_metrics` 是 PENDING。明確傳 false 時這兩個欄改成這次輸入本身的結果。
 - `render_report(result)`：把彙總寫成 Markdown。`synthetic` 為真時第一行標明這是假資料，文末寫真實資料庫的數字不在這次。不是合成資料時文末不寫那句。
@@ -163,4 +172,4 @@ DATABASE_URL="" python -m app.ml.edge_vs_line \
 
 ## Progress notes (for the docs PR)
 
-SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. The deny check is case-insensitive. MAE for the prediction, the line, and the last-10 mean uses only rows with a finite line. A synthetic run is labeled as such; a run that is not marked synthetic is not labeled pending. Injury coverage counts a stored zero. The count key is `rows_with_recorded_injury_value`. The missing-report flag alone does not. A real-database command passes `--from-database`. `--synthetic` is only for the fixture. Last-10 error uses the raw last-10 column and does not fall back to last-5. `synthetic` has no default. The base column list and line SQL are a checked-in fixture from commit 19b7725, not a git fetch. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are not copied into this summary. The 2020-21+ dataset stays on SPO-168.
+SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. The deny check is case-insensitive. MAE for the prediction, the line, and the last-10 mean uses only rows with a finite line. A synthetic run is labeled as such; a run that is not marked synthetic is not labeled pending. Injury coverage counts a stored zero. The count key is `rows_with_recorded_injury_value`. The missing-report flag alone does not. A real-database command passes `--from-database`. `--synthetic` is only for the fixture. Last-10 error uses the raw last-10 column and does not fall back to last-5. `synthetic` has no default. The base column list and line SQL are a checked-in fixture from commit 19b7725, not a git fetch. The walk-forward margin is chosen per market on the later training dates, as a multiple of that market's training residual SD, then applied after a refit. A pick is priced with `prices_at_posted_line` from books that posted that exact line. `median_prop_prices_at_t` is unchanged. It is called only from `prop_price_feature_values`, which is called only from `build_dataset`. Services, routes, and daily picks do not call it. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are not copied into this summary. The 2020-21+ dataset stays on SPO-168.

@@ -14,7 +14,9 @@ equal instant and keeps only ``snapshot_at < T``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -102,6 +104,18 @@ def prop_under_odds_column(market: str) -> str:
     if market not in CATALOG_MARKETS:
         raise PropLineError(f"{market} is not a catalog market")
     return f"prop_under_odds_{market}"
+
+
+def prop_book_quotes_column(market: str) -> str:
+    """JSON quotes for one market. The study reads this. It is not a feature."""
+    if market not in CATALOG_MARKETS:
+        raise PropLineError(f"{market} is not a catalog market")
+    return f"prop_book_quotes_{market}"
+
+
+def prop_book_quotes_column_names() -> tuple[str, ...]:
+    """One JSON column per catalog market, in catalog order."""
+    return tuple(prop_book_quotes_column(market) for market in CATALOG_MARKETS)
 
 
 def prop_price_column_names() -> tuple[str, ...]:
@@ -283,6 +297,121 @@ def median_prop_prices_at_t(
     return median_value(overs), median_value(unders)
 
 
+# A posted American price sits at or outside 100. The gap in between is not a price.
+_MIN_AMERICAN = 100.0
+# Lines are halves and integers. This only absorbs binary float noise.
+_LINE_MATCH = 1e-6
+
+
+def _implied_probability(price: object) -> float | None:
+    """American odds as an implied probability. An unusable price is None."""
+    if isinstance(price, bool) or price is None:
+        return None
+    try:
+        american = float(price)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(american) or abs(american) < _MIN_AMERICAN:
+        return None
+    if american < 0:
+        return abs(american) / (abs(american) + 100.0)
+    return 100.0 / (american + 100.0)
+
+
+def _american_from_implied(probability: float) -> float:
+    """Implied probability back to American odds. 0.5 is +100."""
+    if not math.isfinite(probability) or probability <= 0.0 or probability >= 1.0:
+        raise PropLineError("implied probability must be strictly between 0 and 1")
+    if probability > 0.5:
+        return -100.0 * probability / (1.0 - probability)
+    return 100.0 * (1.0 - probability) / probability
+
+
+def prices_at_posted_line(
+    books: Sequence[Mapping[str, object]],
+    bet_line: float,
+) -> tuple[float | None, float | None, bool]:
+    """Price one bet from the books that posted ``bet_line``.
+
+    Each matching book's American price is converted to an implied
+    probability. The median of those probabilities is converted back to
+    American odds. A median of the raw American numbers is not used,
+    because a negative price and a positive price do not average.
+
+    ``books`` items use the keys ``line``, ``over``, and ``under``.
+    A book on a different line is ignored. No matching book returns
+    ``(None, None, False)`` so the caller can skip the pick. A matching
+    book with a missing side leaves that side None and still counts as
+    posted.
+
+    Args:
+        books: One quote per book. Other lines stay in the list.
+        bet_line: The line being bet. It is not a training input.
+
+    Returns:
+        ``(over_american, under_american, posted)``.
+    """
+    if not math.isfinite(bet_line):
+        return None, None, False
+    matched: list[Mapping[str, object]] = []
+    for book in books:
+        raw_line = book.get("line")
+        if isinstance(raw_line, bool) or raw_line is None:
+            continue
+        try:
+            line = float(raw_line)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(line) and abs(line - bet_line) <= _LINE_MATCH:
+            matched.append(book)
+    if not matched:
+        return None, None, False
+    over_probs = [prob for book in matched if (prob := _implied_probability(book.get("over"))) is not None]
+    under_probs = [prob for book in matched if (prob := _implied_probability(book.get("under"))) is not None]
+    over_median = median_value(over_probs)
+    under_median = median_value(under_probs)
+    over = None if over_median is None else _american_from_implied(over_median)
+    under = None if under_median is None else _american_from_implied(under_median)
+    return over, under, True
+
+
+def book_quotes_at_t(
+    rows: Sequence[PropSnapshot],
+    *,
+    league: str,
+    bdl_game_id: int,
+    bdl_player_id: int,
+    market: str,
+    as_of: datetime,
+    exclude_exact_t: bool = False,
+) -> str:
+    """JSON quotes for the books visible at T. Not a model feature.
+
+    Each book keeps its own line and its own prices. The study uses
+    :func:`prices_at_posted_line` on this list. :func:`median_prop_prices_at_t`
+    is unchanged and still returns a median of raw American odds.
+    """
+    best = _best_visible_books(
+        rows,
+        league=league,
+        bdl_game_id=bdl_game_id,
+        bdl_player_id=bdl_player_id,
+        market=market,
+        as_of=as_of,
+        exclude_exact_t=exclude_exact_t,
+    )
+    payload = [
+        {
+            "book": row.book_key,
+            "line": float(row.line),
+            "over": None if row.over_odds is None else float(row.over_odds),
+            "under": None if row.under_odds is None else float(row.under_odds),
+        }
+        for row in best.values()
+    ]
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
 def prop_line_feature_values(
     rows: Sequence[PropSnapshot],
     *,
@@ -338,6 +467,35 @@ def prop_price_feature_values(
         )
         values[prop_over_odds_column(market)] = over
         values[prop_under_odds_column(market)] = under
+    return values
+
+
+def prop_book_quote_values(
+    rows: Sequence[PropSnapshot],
+    *,
+    league: str,
+    bdl_game_id: int,
+    bdl_player_id: int,
+    as_of: datetime,
+    exclude_exact_t: bool = False,
+) -> dict[str, str]:
+    """One JSON quote list per catalog market, for the edge study only.
+
+    The median price columns stay what :func:`median_prop_prices_at_t`
+    writes. These columns keep each book's line so a later score can
+    drop a book that posted a different number.
+    """
+    values: dict[str, str] = {}
+    for market in CATALOG_MARKETS:
+        values[prop_book_quotes_column(market)] = book_quotes_at_t(
+            rows,
+            league=league,
+            bdl_game_id=bdl_game_id,
+            bdl_player_id=bdl_player_id,
+            market=market,
+            as_of=as_of,
+            exclude_exact_t=exclude_exact_t,
+        )
     return values
 
 

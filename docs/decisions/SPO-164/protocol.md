@@ -26,7 +26,7 @@ Regime (a) uses `split_two_seasons` unchanged, except every row must have `leagu
 - Season 2026 (2026-27) raises. It is not dropped quietly.
 - A non-`nba` league raises. It is not dropped quietly.
 
-The model is fit on the training rows. The line is not an input, so a training row does not need a line. Scoring keeps validation rows that have a line and an actual. The same frozen margin is then scored again on the real-opener subset, game dates `2026-01-27` through `2026-03-22`, both ends inclusive. That subset is reported on its own. It does not decide `eligible`.
+The model used for validation predictions is fit on every training row. The line is not an input, so a training row does not need a line. The margin for this split is chosen on the later training dates only, after a temporary fit on the earlier dates. Validation dates are not used to choose it. Scoring keeps validation rows that have a line a book posted and an actual. The same frozen margin is then scored again on the real-opener subset, game dates `2026-01-27` through `2026-03-22`, both ends inclusive. That subset is reported on its own. It does not decide `eligible`. Those training dates are on or before the cutoff, so they are before the real-opener window.
 
 ## Walk-forward
 
@@ -35,8 +35,8 @@ Regime (b) refits once per week inside the real-opener window. Weeks are seven-d
 For a test week that starts on day D:
 
 - The stat model trains on every regular-season `pregame` row from seasons 2024 and 2025 whose game date is strictly before D. Dates before the window are included. The line is not a column in that fit.
-- The margin is chosen only on training rows whose game date is also inside the real-opener window and that have a line. Placeholder lines from before `2026-01-27` do not pick `m`. If that calibration set has no priced pick, `m` stays `0`.
-- The test rows are the week itself. A test date is never a training date. The scored rows are the test rows that have a line.
+- The margin is chosen on the later part of the training dates, not on the rows the temporary model was fit on, and not on the test week. See Margin. Placeholder lines from before `2026-01-27` do not pick the walk-forward `m`.
+- The stat model is then refit on every training date. The test rows are the week itself. A test date is never a training date. The scored rows are the test rows that have a line a book actually posted.
 - Empty weeks are skipped.
 
 Picks from those test weeks are pooled. That pool is the real-opener score this study uses for eligibility. Rows after `2026-03-22` are not in the pool.
@@ -51,11 +51,18 @@ The target for each sum market is `y_<market>`, the actual stat. Histogram gradi
 
 ## Margin
 
-The grid is `0`, `0.5`, and `1.0`, in stat units. It is fixed here, before any result.
+The margin is chosen per market, and it is not chosen on the rows the model was fit on. A shared grid of `0`, `0.5`, and `1` stat point is not used. Steals and points do not share a unit.
 
-On the training rows only, each grid value is scored. The value with the highest ROI wins. A tie goes to the higher hit rate, then to the smaller margin. A grid value with no priced, non-push pick is skipped. If every value is skipped, the margin is `0`. The margin is chosen on in-sample train predictions, so the train-period numbers are optimistic. Only the test period counts.
+For one fold, or for the SPO-162 training block:
 
-Over when `prediction - line > m`. Under when `prediction - line < -m`. An edge that lands on `m` is not a pick. The test rows are scored at the chosen `m` and, separately, at every grid value. The grid on the test rows does not change the chosen `m`.
+- Sort the unique training dates. The earliest 80 percent, using `floor`, fit a temporary model. The later dates, about 20 percent, are held out. One date cannot be split, so the margin stays `0`. Two or more dates always leave at least one date held out.
+- The scale is that temporary model's training-set residual SD: the sample standard deviation of `actual - prediction` on the early dates, for that market. The grid is `0`, `0.5`, and `1` times that SD. A missing or zero SD leaves the grid at `0` only.
+- The same selection rule as before scores that grid on the held-out dates only. The highest ROI wins. A tie goes to the higher hit rate, then to the smaller margin. A grid value with no priced, non-push pick is skipped. If every value is skipped, the margin is `0`.
+- For a walk-forward week, the held-out dates must also sit inside the real-opener window. A date before `2026-01-27` does not pick that week's margin. A test date is never in the fit part or the held-out part.
+- If the chosen multiple is `0` or `1`, the output sets `hit_grid_edge` true. The chosen margin, the SD, and the grid are stored per fold and market.
+- The model that scores the test dates is a new fit on the full training window. The held-out margin is applied frozen. The test rows are also scored at every grid value. That does not change the chosen margin.
+
+Over when `prediction - line > m`. Under when `prediction - line < -m`. An edge that lands on `m` is not a pick.
 
 ## Scoring
 
@@ -92,7 +99,11 @@ The fit may include injury columns. The history database's injury rows do not ha
 
 ## Prices in the export
 
-`--include-prop-prices` defaults off. Off does not read prices and does not change the default column list. On requires `--include-prop-lines` and appends `prop_over_odds_<market>` and `prop_under_odds_<market>`. A snapshot counts when `snapshot_at <= T`, the same comparison as the line. Exactly T is in. A later snapshot is out. The price is the median, per side, across the books that supplied the line.
+`--include-prop-prices` defaults off. Off does not read prices and does not change the default column list. On requires `--include-prop-lines` and appends `prop_over_odds_<market>`, `prop_under_odds_<market>`, and `prop_book_quotes_<market>`. A snapshot counts when `snapshot_at <= T`, the same comparison as the line. Exactly T is in. A later snapshot is out.
+
+`median_prop_prices_at_t` is unchanged. It still takes the median of the raw American numbers across books, whatever line each book posted. Services, routes, and daily picks do not call it. The edge study does not use that median for ROI.
+
+The study prices a pick with `prices_at_posted_line`. Only books that posted the exact bet line are kept. Each book's American price is turned into an implied probability, the median of those probabilities is taken, and that median is turned back into American odds. A line that no book posted is not a pick. The skip is counted per market as `unposted_line_skips`. The quote JSON is not a feature.
 
 ## What this file does not do
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
@@ -24,10 +26,15 @@ from app.ml.edge_picks import (
 from app.ml.edge_vs_line import (
     fit_edge_models,
     injury_coverage,
+    margin_hit_grid_edge,
+    prediction_table,
     predict_market,
     render_report,
     run_edge_study,
+    scaled_margin_grid,
+    split_training_dates,
     training_and_test_masks,
+    training_residual_sd,
 )
 from app.ml.game_odds import ODDS_COLUMNS
 from app.ml.labels import CATALOG_MARKETS
@@ -43,6 +50,7 @@ from app.ml.prop_lines import (
     PROP_SNAPSHOT_SQL,
     PropSnapshot,
     median_prop_prices_at_t,
+    prices_at_posted_line,
     prop_line_column_names,
     prop_price_column_names,
 )
@@ -556,3 +564,138 @@ def test_synthetic_rows_are_nba_and_not_2026() -> None:
     assert {row["season"] for row in rows} <= {2024, 2025}
     assert all(int(row["bdl_player_id"]) >= 900001 for row in rows)
     assert "player_name" not in rows[0]
+
+
+def test_margin_split_keeps_the_later_dates_and_scales_the_grid() -> None:
+    """About 80 percent of dates fit. The later dates choose. Units are residual SD."""
+    days = [date(2026, 1, day) for day in range(1, 11)]
+    fit, held = split_training_dates(days)
+    assert len(fit) == 8
+    assert list(held) == [date(2026, 1, 9), date(2026, 1, 10)]
+    assert fit[-1] < held[0]
+    _alone, empty = split_training_dates([date(2026, 1, 1)])
+    assert empty == ()
+    sd = training_residual_sd(np.array([0.0, 2.0]), np.array([0.0, 0.0]))
+    assert sd == pytest.approx(math.sqrt(2.0))
+    grid = scaled_margin_grid(2.0)
+    assert grid == (0.0, 1.0, 2.0)
+    assert margin_hit_grid_edge(0.0, grid, scaled=True) is True
+    assert margin_hit_grid_edge(1.0, grid, scaled=True) is False
+    assert margin_hit_grid_edge(2.0, grid, scaled=True) is True
+    assert scaled_margin_grid(None) == (0.0,)
+    assert margin_hit_grid_edge(0.0, (0.0,), scaled=False) is False
+
+
+def test_posted_line_price_uses_probability_and_skips_a_line_nobody_posted() -> None:
+    """-110 and +105 are not averaged as American numbers. A median nobody posted is skipped."""
+    mixed = (
+        {"line": 10.0, "over": -110, "under": -110},
+        {"line": 10.0, "over": 105, "under": 105},
+    )
+    over, under, posted = prices_at_posted_line(mixed, 10.0)
+    assert posted is True
+    assert over != pytest.approx((-110 + 105) / 2)
+    assert abs(over) >= 100
+    median_p = ((110 / 210) + (100 / 205)) / 2
+    expected = -100.0 * median_p / (1.0 - median_p)
+    assert over == pytest.approx(expected)
+    assert under == pytest.approx(expected)
+    different_lines = (
+        {"line": 10.0, "over": -110, "under": -110},
+        {"line": 12.0, "over": -130, "under": 105},
+    )
+    skipped_over, skipped_under, skipped = prices_at_posted_line(different_lines, 11.0)
+    assert skipped is False
+    assert skipped_over is None
+    assert skipped_under is None
+    matched_over, matched_under, matched = prices_at_posted_line(different_lines, 10.0)
+    assert matched is True
+    assert matched_over == pytest.approx(-110)
+    assert matched_under == pytest.approx(-110)
+    raw_over, raw_under = median_prop_prices_at_t(
+        [
+            PropSnapshot(
+                league="nba",
+                bdl_game_id=1,
+                bdl_player_id=1,
+                book_key="draftkings",
+                market="player_points",
+                snapshot_kind="opening",
+                snapshot_at=T,
+                line=10,
+                over_odds=-110,
+                under_odds=-110,
+            ),
+            PropSnapshot(
+                league="nba",
+                bdl_game_id=1,
+                bdl_player_id=1,
+                book_key="fanduel",
+                market="player_points",
+                snapshot_kind="opening",
+                snapshot_at=T,
+                line=12,
+                over_odds=-130,
+                under_odds=105,
+            ),
+        ],
+        league="nba",
+        bdl_game_id=1,
+        bdl_player_id=1,
+        market="player_points",
+        as_of=T,
+    )
+    assert raw_over == pytest.approx((-110 + -130) / 2)
+    assert raw_under == pytest.approx((-110 + 105) / 2)
+
+
+def test_prediction_table_drops_a_line_no_book_posted() -> None:
+    """The stored median price is not used when quotes name the books."""
+    quotes = json.dumps(
+        [
+            {"book": "draftkings", "line": 10.0, "over": -110, "under": -110},
+            {"book": "fanduel", "line": 12.0, "over": -130, "under": 105},
+        ]
+    )
+    frame = pd.DataFrame(
+        {
+            "date": ["2026-02-01", "2026-02-01"],
+            "prop_line_player_points": [11.0, 10.0],
+            "prop_over_odds_player_points": [-120.0, -120.0],
+            "prop_under_odds_player_points": [-2.5, -2.5],
+            "prop_book_quotes_player_points": [quotes, quotes],
+            "y_player_points": [20, 20],
+        }
+    )
+    table = prediction_table(frame, "player_points", np.array([20.0, 20.0]))
+    assert int(table["unposted_line_skip"].iloc[0]) == 1
+    assert math.isnan(float(table["line"].iloc[0]))
+    assert int(table["unposted_line_skip"].iloc[1]) == 0
+    assert float(table["line"].iloc[1]) == pytest.approx(10.0)
+    assert float(table["over_price"].iloc[1]) == pytest.approx(-110.0)
+    assert float(table["under_price"].iloc[1]) == pytest.approx(-110.0)
+
+
+def test_walk_forward_margin_dates_exclude_the_test_week_and_the_fit_dates() -> None:
+    """The scored week and the early fit dates do not choose the margin."""
+    frame = pd.DataFrame(build_rows())
+    result = run_edge_study(
+        frame,
+        cutoff=date(2026, 1, 15),
+        windows=parse_real_opener_windows("2026-01-27:2026-03-22"),
+        draws=1,
+        seed=164,
+        synthetic=True,
+        recorded_at="2026-12-03T00:00:00+00:00",
+    )
+    folds = result["regime_real_opener_walk_forward"]["folds"]
+    assert folds
+    for fold in folds:
+        assert fold["test_min_date"] > fold["train_max_date"]
+        for detail in fold["margin_detail_by_market"].values():
+            assert detail["selection_dates"]
+            assert all(day < fold["test_start"] for day in detail["selection_dates"])
+            assert set(detail["selection_dates"]).isdisjoint(fold["margin_fit_dates"])
+    points = result["regime_real_opener_walk_forward"]["markets"]["player_points"]
+    assert points["unposted_line_skips"] == 0
+    assert "margin_hit_grid_edge" in points["candidate"]

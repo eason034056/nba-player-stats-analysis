@@ -56,7 +56,6 @@ from app.ml.edge_picks import (
     BREAKEVEN_HIT_RATE,
     DEFAULT_DRAWS,
     DEFAULT_SEED,
-    MARGIN_GRID,
     assign_picks,
     choose_margin,
     comparison_mae,
@@ -66,7 +65,13 @@ from app.ml.edge_picks import (
 )
 from app.ml.labels import CATALOG_MARKETS
 from app.ml.line_free import assert_line_free_features, line_free_feature_names
-from app.ml.prop_lines import prop_line_column, prop_over_odds_column, prop_under_odds_column
+from app.ml.prop_lines import (
+    prices_at_posted_line,
+    prop_book_quotes_column,
+    prop_line_column,
+    prop_over_odds_column,
+    prop_under_odds_column,
+)
 from app.ml.retrain_two_seasons import (
     DateWindow,
     RetrainError,
@@ -90,6 +95,10 @@ INJURY_NOTE = (
 
 class EdgeStudyError(ValueError):
     """The edge study cannot fit or score this export."""
+
+
+# Multiples of one market's training residual SD. Not a shared stat unit.
+MARGIN_MULTIPLES: tuple[float, ...] = (0.0, 0.5, 1.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,25 +247,223 @@ def _last10_values(frame: pd.DataFrame, market: str) -> np.ndarray:
     return total
 
 
+def _quotes_from_cell(cell: object) -> list[dict[str, object]] | None:
+    """Parse one quote cell. None means the row has no quote payload."""
+    if cell is None:
+        return None
+    try:
+        if pd.isna(cell):
+            return None
+    except TypeError:
+        pass
+    if isinstance(cell, str):
+        text = cell.strip()
+        if not text:
+            return None
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise EdgeStudyError("a prop book quote cell is not JSON") from exc
+    elif isinstance(cell, list):
+        parsed = cell
+    else:
+        raise EdgeStudyError("a prop book quote cell is not a list")
+    if not isinstance(parsed, list):
+        raise EdgeStudyError("a prop book quote cell is not a list")
+    books: list[dict[str, object]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            raise EdgeStudyError("a prop book quote is not an object")
+        books.append(item)
+    return books
+
+
+def _prices_for_market(
+    frame: pd.DataFrame,
+    market: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Line and prices for scoring. Quotes replace a mixed-book median.
+
+    Without a quote column, the stored line and prices stay. That is one
+    implicit book, which is how the synthetic fixture is built. With
+    quotes, only books that posted the bet line set the price. No such
+    book drops the line so the row is not a pick, and the drop is counted.
+    """
+    lines = _column_or_nan(frame, prop_line_column(market)).copy()
+    overs = _column_or_nan(frame, prop_over_odds_column(market)).copy()
+    unders = _column_or_nan(frame, prop_under_odds_column(market)).copy()
+    flags = np.zeros(len(frame), dtype=np.int8)
+    name = prop_book_quotes_column(market)
+    if name not in frame.columns:
+        return lines, overs, unders, flags
+    for index, cell in enumerate(frame[name].tolist()):
+        books = _quotes_from_cell(cell)
+        if books is None:
+            continue
+        line = float(lines[index])
+        if not math.isfinite(line):
+            continue
+        over, under, posted = prices_at_posted_line(books, line)
+        if not posted:
+            flags[index] = 1
+            lines[index] = np.nan
+            overs[index] = np.nan
+            unders[index] = np.nan
+            continue
+        overs[index] = np.nan if over is None else over
+        unders[index] = np.nan if under is None else under
+    return lines, overs, unders, flags
+
+
 def prediction_table(frame: pd.DataFrame, market: str, predicted: np.ndarray) -> pd.DataFrame:
     """Build the column contract :func:`evaluate_edge_picks` requires.
 
     ``last10`` is the raw last-10 mean, not the last-5 fallback. It is not
     a feature. MAE uses it only on rows that also have a finite line.
+    ``unposted_line_skip`` is 1 when the bet line was a median no book
+    posted. The caller sums it and drops it before scoring.
     """
     if len(predicted) != len(frame):
         raise EdgeStudyError("predictions do not align with the rows")
+    lines, overs, unders, flags = _prices_for_market(frame, market)
     return pd.DataFrame(
         {
             "game_date": [as_date(value).isoformat() for value in frame["date"].tolist()],
             "prediction": np.asarray(predicted, dtype=np.float64),
-            "line": _column_or_nan(frame, prop_line_column(market)),
+            "line": lines,
             "actual": label_column(frame, market),
-            "over_price": _column_or_nan(frame, prop_over_odds_column(market)),
-            "under_price": _column_or_nan(frame, prop_under_odds_column(market)),
+            "over_price": overs,
+            "under_price": unders,
             "last10": _last10_values(frame, market),
+            "unposted_line_skip": flags,
         }
     )
+
+
+def split_training_dates(dates: Sequence[date]) -> tuple[tuple[date, ...], tuple[date, ...]]:
+    """Split unique dates into an early fit part and a later margin part.
+
+    The early part is about 80 percent of the dates (``floor``). The later
+    part is the rest, about 20 percent. One date cannot be split, so it
+    stays in the fit part and the margin part is empty. Two or more dates
+    always leave at least one date for the margin. The caller must not
+    pass a test date.
+
+    Returns:
+        ``(fit_dates, margin_dates)`` in calendar order.
+    """
+    unique = tuple(sorted(set(dates)))
+    count = len(unique)
+    if count < 2:
+        return unique, ()
+    fit_count = int(count * 0.8)
+    if fit_count < 1:
+        fit_count = 1
+    if fit_count >= count:
+        fit_count = count - 1
+    return unique[:fit_count], unique[fit_count:]
+
+
+def training_residual_sd(actual: np.ndarray, predicted: np.ndarray) -> float | None:
+    """Sample SD of ``actual - prediction`` on the rows used to fit.
+
+    Fewer than two finite residuals, or a zero SD, returns None. The
+    margin grid is then the single value ``0``.
+    """
+    actual_values = np.asarray(actual, dtype=np.float64)
+    predicted_values = np.asarray(predicted, dtype=np.float64)
+    mask = np.isfinite(actual_values) & np.isfinite(predicted_values)
+    if int(mask.sum()) < 2:
+        return None
+    sd = float(np.std(actual_values[mask] - predicted_values[mask], ddof=1))
+    if not math.isfinite(sd) or sd <= 0.0:
+        return None
+    return sd
+
+
+def scaled_margin_grid(residual_sd: float | None) -> tuple[float, ...]:
+    """Return ``0``, ``0.5 sd``, and ``1 sd``, or ``(0,)`` when ``sd`` is missing."""
+    if residual_sd is None:
+        return (0.0,)
+    return tuple(multiple * float(residual_sd) for multiple in MARGIN_MULTIPLES)
+
+
+def margin_hit_grid_edge(margin: float, grid: Sequence[float], *, scaled: bool) -> bool:
+    """True when a scaled choice lands on the low or high end of its grid."""
+    if not scaled or not grid:
+        return False
+    low = min(float(value) for value in grid)
+    high = max(float(value) for value in grid)
+    return math.isclose(margin, low, rel_tol=0.0, abs_tol=1e-9) or math.isclose(
+        margin, high, rel_tol=0.0, abs_tol=1e-9
+    )
+
+
+def _rows_on_dates(frame: pd.DataFrame, dates: Sequence[date]) -> pd.DataFrame:
+    wanted = set(dates)
+    if frame.empty or not wanted:
+        return frame.iloc[0:0].reset_index(drop=True)
+    mask = [as_date(value) in wanted for value in frame["date"].tolist()]
+    return frame.loc[mask].reset_index(drop=True)
+
+
+def _drop_skip_column(table: pd.DataFrame) -> pd.DataFrame:
+    return table.drop(columns=["unposted_line_skip"], errors="ignore")
+
+
+def _skip_count(table: pd.DataFrame) -> int:
+    if "unposted_line_skip" not in table.columns or table.empty:
+        return 0
+    return int(table["unposted_line_skip"].sum())
+
+
+def choose_scaled_margin(
+    early_fit: EdgeFit | None,
+    early: pd.DataFrame,
+    held_out: pd.DataFrame,
+    market: str,
+) -> dict[str, Any]:
+    """Choose one market's margin on held-out dates, in that market's units.
+
+    ``early_fit`` was fit on ``early`` only. Residual SD is
+    ``actual - prediction`` on those same early rows. The grid is 0, half
+    that SD, and one SD. :func:`choose_margin` then runs on ``held_out``
+    and nowhere else. An empty held-out frame, or no residual SD, keeps
+    margin 0 and does not call :func:`choose_margin`.
+
+    A test date must not be in ``early`` or ``held_out``. The caller refits
+    on the full training window after this returns.
+    """
+    residual_sd: float | None = None
+    if early_fit is not None and not early.empty:
+        early_prediction = predict_market(early_fit, early, market)
+        residual_sd = training_residual_sd(label_column(early, market), early_prediction)
+    scaled = residual_sd is not None
+    grid = scaled_margin_grid(residual_sd)
+    selection = [as_date(value).isoformat() for value in held_out["date"].tolist()] if not held_out.empty else []
+    if early_fit is None or held_out.empty:
+        return {
+            "margin": 0.0,
+            "residual_sd": residual_sd,
+            "grid": list(grid),
+            "hit_grid_edge": False,
+            "scaled": scaled,
+            "used_fallback": True,
+            "selection_dates": sorted(set(selection)),
+        }
+    held_prediction = predict_market(early_fit, held_out, market)
+    held_table = _drop_skip_column(prediction_table(held_out, market, held_prediction))
+    choice = choose_margin(held_table, grid=grid)
+    margin = float(choice["margin"])
+    return {
+        "margin": margin,
+        "residual_sd": residual_sd,
+        "grid": list(grid),
+        "hit_grid_edge": margin_hit_grid_edge(margin, grid, scaled=scaled),
+        "scaled": scaled,
+        "used_fallback": bool(choice["used_fallback"]),
+        "selection_dates": sorted(set(selection)),
+    }
 
 
 def _coverage_frame(frame: pd.DataFrame) -> pd.DataFrame:
@@ -372,6 +579,8 @@ def _binary_stub(market: str, recorded_at: str) -> dict[str, Any]:
         "n_picks": 0,
         "recorded_at": recorded_at,
         "margin": None,
+        "margin_hit_grid_edge": None,
+        "unposted_line_skips": 0,
         "reason": "no two-sided over/under line; not a residual and not a pick market",
         "hit_rate_p_value": None,
         "roi_p_value": None,
@@ -416,26 +625,32 @@ def run_edge_study(
         raise EdgeStudyError(str(exc)) from exc
 
     regime_a_fit = fit_edge_models(split.train, seed)
+    regime_a_dates = [as_date(value) for value in split.train["date"].tolist()]
+    regime_a_fit_dates, regime_a_margin_dates = split_training_dates(regime_a_dates)
+    regime_a_early = _rows_on_dates(split.train, regime_a_fit_dates)
+    regime_a_held = _rows_on_dates(split.train, regime_a_margin_dates)
+    regime_a_early_fit = fit_edge_models(regime_a_early, seed) if len(regime_a_early) else None
     regime_a: dict[str, Any] = {
         "name": "spo162_split",
         "fit": _fit_public(regime_a_fit),
         "injury_coverage_train": injury_coverage(split.train),
         "train_rows": int(len(split.train)),
         "validation_rows": int(len(split.validation)),
+        "margin_fit_dates": [day.isoformat() for day in regime_a_fit_dates],
+        "margin_held_out_dates": [day.isoformat() for day in regime_a_margin_dates],
         "markets": {},
     }
     for market in SUM_MARKETS:
-        train_table = prediction_table(split.train, market, predict_market(regime_a_fit, split.train, market))
+        detail = choose_scaled_margin(regime_a_early_fit, regime_a_early, regime_a_held, market)
         valid_table = prediction_table(
             split.validation,
             market,
             predict_market(regime_a_fit, split.validation, market),
         )
-        combined = pd.concat([train_table, valid_table], ignore_index=True)
-        mask = np.array([True] * len(train_table) + [False] * len(valid_table), dtype=bool)
         full = evaluate_edge_picks(
-            combined,
-            train_mask=mask,
+            _drop_skip_column(valid_table),
+            margin=detail["margin"],
+            margin_grid=tuple(detail["grid"]),
             draws=draws,
             seed=seed,
             market=market,
@@ -444,16 +659,23 @@ def run_edge_study(
         in_window = _window_mask(split.validation, windows)
         subset = valid_table.iloc[np.flatnonzero(in_window)].reset_index(drop=True)
         opener = evaluate_edge_picks(
-            subset,
-            margin=full["margin"],
+            _drop_skip_column(subset),
+            margin=detail["margin"],
+            margin_grid=tuple(detail["grid"]),
             draws=draws,
             seed=seed,
             market=market,
             recorded_at=stamp,
         )
+        scored = _score_public(full)
+        scored["margin_detail"] = detail
+        scored["unposted_line_skips"] = _skip_count(valid_table)
+        opener_scored = _score_public(opener)
+        opener_scored["margin_detail"] = detail
+        opener_scored["unposted_line_skips"] = _skip_count(subset)
         regime_a["markets"][market] = {
-            "validation_with_line": _score_public(full),
-            "real_opener_subset": _score_public(opener),
+            "validation_with_line": scored,
+            "real_opener_subset": opener_scored,
         }
 
     usable = _usable(frame)
@@ -470,23 +692,23 @@ def run_edge_study(
                 continue
             train = usable.iloc[np.flatnonzero(train_mask)].reset_index(drop=True)
             test = usable.iloc[np.flatnonzero(test_mask)].reset_index(drop=True)
+            train_dates = [as_date(value) for value in train["date"].tolist()]
+            fit_dates, margin_dates = split_training_dates(train_dates)
+            early = _rows_on_dates(train, fit_dates)
+            held_out = _rows_on_dates(train, margin_dates)
+            held_out = held_out.iloc[np.flatnonzero(_window_mask(held_out, windows))].reset_index(drop=True) if len(held_out) else held_out
+            early_fit = fit_edge_models(early, seed) if len(early) else None
             fit = fit_edge_models(train, seed)
             last_fit = fit
-            cal_mask = _window_mask(train, windows)
-            calibration = train.iloc[np.flatnonzero(cal_mask)].reset_index(drop=True)
             fold_margins: dict[str, float] = {}
+            fold_details: dict[str, dict[str, Any]] = {}
             for market in SUM_MARKETS:
-                cal_table = prediction_table(
-                    calibration,
-                    market,
-                    predict_market(fit, calibration, market),
-                )
-                choice = choose_margin(cal_table)
+                detail = choose_scaled_margin(early_fit, early, held_out, market)
                 test_table = prediction_table(test, market, predict_market(fit, test, market))
-                parts[market].append(assign_picks(test_table, choice["margin"]))
+                parts[market].append(assign_picks(_drop_skip_column(test_table), detail["margin"]))
                 test_tables[market].append(test_table)
-                fold_margins[market] = float(choice["margin"])
-            train_dates = [as_date(value) for value in train["date"].tolist()]
+                fold_margins[market] = float(detail["margin"])
+                fold_details[market] = detail
             test_dates = [as_date(value) for value in test["date"].tolist()]
             folds.append(
                 {
@@ -496,7 +718,10 @@ def run_edge_study(
                     "test_rows": int(len(test)),
                     "train_max_date": max(train_dates).isoformat(),
                     "test_min_date": min(test_dates).isoformat(),
+                    "margin_fit_dates": [day.isoformat() for day in fit_dates],
+                    "margin_held_out_dates": [day.isoformat() for day in margin_dates],
                     "margin_by_market": fold_margins,
+                    "margin_detail_by_market": fold_details,
                 }
             )
 
@@ -538,6 +763,7 @@ def run_edge_study(
             "mae_last10": errors["mae_last10"],
             "mae_rows": errors["mae_rows"],
             "test_rows": int(len(tables)),
+            "unposted_line_skips": _skip_count(tables),
         }
 
     hit_p = [summaries[market]["hit_rate_p_value"] for market in SUM_MARKETS]
@@ -548,12 +774,16 @@ def run_edge_study(
     for index, market in enumerate(SUM_MARKETS):
         summary = summaries[market]
         used = [float(fold["margin_by_market"][market]) for fold in folds]
+        edges = [bool(fold["margin_detail_by_market"][market]["hit_grid_edge"]) for fold in folds]
         if not used:
             margin_value: float | list[float] | None = None
+            edge_value: bool | list[bool] | None = None
         elif all(item == used[0] for item in used):
             margin_value = used[0]
+            edge_value = edges[0] if all(item == edges[0] for item in edges) else edges
         else:
             margin_value = used
+            edge_value = edges[0] if all(item == edges[0] for item in edges) else edges
         if summary["n_picks"] == 0:
             reason = "no non-push picks on the walk-forward"
         elif summary["eligible"]:
@@ -576,6 +806,8 @@ def run_edge_study(
             "n_picks": summary["n_picks"],
             "recorded_at": stamp,
             "margin": margin_value,
+            "margin_hit_grid_edge": edge_value,
+            "unposted_line_skips": regime_b_markets[market]["unposted_line_skips"],
             "hit_rate_p_value": summary["hit_rate_p_value"],
             "roi_p_value": summary["roi_p_value"],
             "holm_hit_rate_p": hit_holm[index],
@@ -617,7 +849,8 @@ def run_edge_study(
         "bootstrap_draws": draws,
         "bootstrap_cluster": "game date",
         "break_even_hit_rate": BREAKEVEN_HIT_RATE,
-        "margin_grid": list(MARGIN_GRID),
+        "margin_grid": list(MARGIN_MULTIPLES),
+        "margin_grid_units": "multiples of the training-set residual SD, chosen per market",
         "cutoff": cutoff.isoformat(),
         "real_opener_windows": [
             {"start": window.start.isoformat(), "end": window.end.isoformat()} for window in windows
@@ -741,10 +974,18 @@ def render_report(result: dict[str, Any]) -> str:
     )
     folds = result["regime_real_opener_walk_forward"]["folds"]
     lines.append(f"Test weeks scored: {len(folds)}.")
+    lines.append(
+        "Each market's margin is 0, 0.5, or 1 times that market's training residual SD, "
+        "chosen on the later training dates only. A test date is not used. "
+        "A value on either end of that grid is marked."
+    )
     for market, block in result["regime_real_opener_walk_forward"]["markets"].items():
         model = block["model"]
         lines.append(
-            f"{market}: hit rate {_fmt(model['hit_rate'])} "
+            f"{market}: margin {_fmt(block['candidate']['margin'])}, "
+            f"grid edge {block['candidate']['margin_hit_grid_edge']}, "
+            f"unposted-line skips {block['unposted_line_skips']}, "
+            f"hit rate {_fmt(model['hit_rate'])} "
             f"[{_fmt(model['hit_rate_ci_low'])}, {_fmt(model['hit_rate_ci_high'])}], "
             f"ROI {_fmt(model['roi'])} "
             f"[{_fmt(model['roi_ci_low'])}, {_fmt(model['roi_ci_high'])}], "

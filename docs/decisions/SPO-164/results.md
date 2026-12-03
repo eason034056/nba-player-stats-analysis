@@ -4,7 +4,7 @@ The protocol in `protocol.md` was written before this file. The thresholds were 
 
 ## Synthetic fixture
 
-`synthetic_metrics.json`, `synthetic_report.md`, and `synthetic_eligibility.json` are a made-up fixture. `data_label` is `synthetic fixture, not real players`. `real_database_metrics` is `PENDING`. `ran_against_database` is false. `code_version` is `b612f16`. Bootstrap draws are 2000 and the seed is 164.
+`synthetic_metrics.json`, `synthetic_report.md`, and `synthetic_eligibility.json` are a made-up fixture. `data_label` is `synthetic fixture, not real players`. `real_database_metrics` is `PENDING`. `ran_against_database` is false. `code_version` is `d88ddd9`. Bootstrap draws are 2000 and the seed is 164.
 
 The fixture puts the points, rebounds, assists, and combo actuals at 20 or 30, with the last-10 column equal to that actual. The line is the repeating noise 1 through 5. Opening spread, total, and implied points are set equal to the points actual on purpose. Those columns are not in the fitted list. The fitted names are the 21 box-score columns. Every injury column was empty on the training rows and was dropped. Injury coverage is 0 of 60 training rows. `claim_injury_effect` is false.
 
@@ -14,7 +14,7 @@ Threes and steals use actual 0 or 1 and a constant line of 3.5. The model and al
 
 Blocks, double-double, and triple-double have no line. Blocks has 0 picks. The two binary markets are stubs and stay ineligible.
 
-Walk-forward scores two weeks: `2026-02-03` through `2026-02-09` (train max `2026-01-27`) and `2026-03-17` through `2026-03-22` (train max `2026-02-03`). Each test date is after its train max. The margin on every fold is 0. Picks are 20 and dates are 2, both below the gates of 200 and 30, so every market is ineligible. The hit-rate interval is `[1, 1]` and Holm p-values are about 0.0045. Holm is reported and does not flip `eligible`.
+Walk-forward scores two weeks: `2026-02-03` through `2026-02-09` (train max `2026-01-27`) and `2026-03-17` through `2026-03-22` (train max `2026-02-03`). Each test date is after its train max. The margin is chosen on the later training dates only, as 0, 0.5, or 1 times that market's training residual SD. On this fixture the chosen margin is 0, and that 0 is the low end of the grid for every lined market (`hit_grid_edge` true). Blocks have no residual SD, so the edge flag is false. No pick is skipped for an unposted line, because each fixture row is one book at its own line. Picks are 20 and dates are 2, both below the gates of 200 and 30, so every market is ineligible. The hit-rate interval is `[1, 1]` and Holm p-values are about 0.0045. Holm is reported and does not flip `eligible`.
 
 The SPO-162 real-opener subset (reported only) has 30 picks on 3 dates for the lined sum markets, the same hit rate and ROI, and the same correlation. It does not set `eligible`.
 

@@ -196,12 +196,16 @@ def test_fixture_odds_never_enter_fit_or_predict_and_retrain_is_not_called(
     assert widths
     assert set(widths) == {21}
     assert margin_dates
-    assert len(margin_dates) == 2 * len(SUM_MARKETS)
+    walk = [dates for dates in margin_dates if "2026-01-27" in dates]
+    regime_a = [dates for dates in margin_dates if dates == {"2026-01-15"}]
+    assert len(walk) == 2 * len(SUM_MARKETS)
+    assert len(regime_a) == len(SUM_MARKETS)
+    assert len(margin_dates) == len(walk) + len(regime_a)
     for dates in margin_dates:
+        assert dates.isdisjoint({"2026-03-22", "2026-04-05", "2026-01-20", "2025-01-15", "2025-12-01"})
+    for dates in walk:
         assert dates <= {"2026-01-27", "2026-02-03"}
         assert "2026-01-27" in dates
-        assert "2026-03-22" not in dates
-        assert "2026-04-05" not in dates
 
 
 def test_retrain_odds_arm_still_names_opening_columns() -> None:

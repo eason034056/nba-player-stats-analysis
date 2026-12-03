@@ -2,7 +2,7 @@
   "bootstrap_cluster": "game date",
   "bootstrap_draws": 2000,
   "break_even_hit_rate": 0.524,
-  "code_version": "b612f16",
+  "code_version": "d88ddd9",
   "command": "python -m app.ml.edge_vs_line --dataset tests/fixtures/spo164/dataset.json --synthetic --bootstrap-draws 2000 --seed 164 --out ../docs/decisions/SPO-164/synthetic_metrics.json --report ../docs/decisions/SPO-164/synthetic_report.md --eligibility-out ../docs/decisions/SPO-164/synthetic_eligibility.json",
   "cutoff": "2026-01-15",
   "data_label": "synthetic fixture, not real players",
@@ -19,16 +19,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_points",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -41,16 +43,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_rebounds",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -63,16 +67,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_assists",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -85,16 +91,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_threes",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -107,16 +115,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_steals",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": null,
@@ -129,16 +139,18 @@
       "holm_hit_rate_p": null,
       "holm_roi_p": null,
       "margin": 0.0,
+      "margin_hit_grid_edge": false,
       "market": "player_blocks",
       "n_dates": 0,
       "n_picks": 0,
       "reason": "no non-push picks on the walk-forward",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": null,
       "roi_ci_high": null,
       "roi_ci_low": null,
       "roi_p_value": null,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -151,16 +163,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_points_rebounds",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -173,16 +187,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_points_assists",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -195,16 +211,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_rebounds_assists",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": 1.0,
@@ -217,16 +235,18 @@
       "holm_hit_rate_p": 0.004497751124437781,
       "holm_roi_p": 0.004497751124437781,
       "margin": 0.0,
+      "margin_hit_grid_edge": true,
       "market": "player_points_rebounds_assists",
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
       "roi_p_value": 0.0004997501249375312,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": null,
@@ -237,16 +257,18 @@
       "hit_rate_ci_low": null,
       "hit_rate_p_value": null,
       "margin": null,
+      "margin_hit_grid_edge": null,
       "market": "player_double_double",
       "n_dates": 0,
       "n_picks": 0,
       "reason": "no two-sided over/under line; not a residual and not a pick market",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": null,
       "roi_ci_high": null,
       "roi_ci_low": null,
       "roi_p_value": null,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     },
     {
       "ci_high": null,
@@ -257,16 +279,18 @@
       "hit_rate_ci_low": null,
       "hit_rate_p_value": null,
       "margin": null,
+      "margin_hit_grid_edge": null,
       "market": "player_triple_double",
       "n_dates": 0,
       "n_picks": 0,
       "reason": "no two-sided over/under line; not a residual and not a pick market",
-      "recorded_at": "2026-12-03T04:51:21+00:00",
+      "recorded_at": "2026-12-03T05:58:25+00:00",
       "roi": null,
       "roi_ci_high": null,
       "roi_ci_low": null,
       "roi_p_value": null,
-      "ticket_id": "SPO-164"
+      "ticket_id": "SPO-164",
+      "unposted_line_skips": 0
     }
   ],
   "eligibility_rule": "hit_rate_ci_low > 0.524 AND roi_ci_low > 0 AND n_dates >= 30 AND n_picks >= 200 on the walk-forward real-opener pool",
@@ -277,6 +301,7 @@
     0.5,
     1.0
   ],
+  "margin_grid_units": "multiples of the training-set residual SD, chosen per market",
   "method": "edge vs line",
   "multi_season": false,
   "primary_regime": "real_opener_walk_forward",
@@ -291,7 +316,7 @@
       "start": "2026-01-27"
     }
   ],
-  "recorded_at": "2026-12-03T04:51:21+00:00",
+  "recorded_at": "2026-12-03T05:58:25+00:00",
   "regime_real_opener_walk_forward": {
     "fit": {
       "feature_names": [
@@ -398,6 +423,165 @@
           "player_steals": 0.0,
           "player_threes": 0.0
         },
+        "margin_detail_by_market": {
+          "player_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_blocks": {
+            "grid": [
+              0.0
+            ],
+            "hit_grid_edge": false,
+            "margin": 0.0,
+            "residual_sd": null,
+            "scaled": false,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": true
+          },
+          "player_points": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_points_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_points_rebounds": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_points_rebounds_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_rebounds": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_rebounds_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_steals": {
+            "grid": [
+              0.0,
+              6.688295307784797e-06,
+              1.3376590615569594e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3376590615569594e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          },
+          "player_threes": {
+            "grid": [
+              0.0,
+              6.688295307784797e-06,
+              1.3376590615569594e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3376590615569594e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27"
+            ],
+            "used_fallback": false
+          }
+        },
+        "margin_fit_dates": [
+          "2025-01-15",
+          "2025-12-01",
+          "2026-01-15",
+          "2026-01-20"
+        ],
+        "margin_held_out_dates": [
+          "2026-01-27"
+        ],
         "test_end": "2026-02-09",
         "test_min_date": "2026-02-03",
         "test_rows": 10,
@@ -418,6 +602,176 @@
           "player_steals": 0.0,
           "player_threes": 0.0
         },
+        "margin_detail_by_market": {
+          "player_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_blocks": {
+            "grid": [
+              0.0
+            ],
+            "hit_grid_edge": false,
+            "margin": 0.0,
+            "residual_sd": null,
+            "scaled": false,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": true
+          },
+          "player_points": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_points_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_points_rebounds": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_points_rebounds_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_rebounds": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_rebounds_assists": {
+            "grid": [
+              0.0,
+              6.688294547946442e-05,
+              0.00013376589095892883
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013376589095892883,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_steals": {
+            "grid": [
+              0.0,
+              6.688295307784797e-06,
+              1.3376590615569594e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3376590615569594e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          },
+          "player_threes": {
+            "grid": [
+              0.0,
+              6.688295307784797e-06,
+              1.3376590615569594e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3376590615569594e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-27",
+              "2026-02-03"
+            ],
+            "used_fallback": false
+          }
+        },
+        "margin_fit_dates": [
+          "2025-01-15",
+          "2025-12-01",
+          "2026-01-15",
+          "2026-01-20"
+        ],
+        "margin_held_out_dates": [
+          "2026-01-27",
+          "2026-02-03"
+        ],
         "test_end": "2026-03-22",
         "test_min_date": "2026-03-22",
         "test_rows": 10,
@@ -484,16 +838,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_assists",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": 0.0,
         "mae_last10": 0.0,
@@ -522,7 +878,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_blocks": {
         "always_over": {
@@ -580,16 +937,18 @@
           "holm_hit_rate_p": null,
           "holm_roi_p": null,
           "margin": 0.0,
+          "margin_hit_grid_edge": false,
           "market": "player_blocks",
           "n_dates": 0,
           "n_picks": 0,
           "reason": "no non-push picks on the walk-forward",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": null,
           "roi_ci_high": null,
           "roi_ci_low": null,
           "roi_p_value": null,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": null,
         "mae_last10": null,
@@ -618,7 +977,8 @@
           "roi_ci_low": null,
           "roi_p_value": null
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_points": {
         "always_over": {
@@ -676,16 +1036,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_points",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": 0.0,
         "mae_last10": 0.0,
@@ -714,7 +1076,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_points_assists": {
         "always_over": {
@@ -772,16 +1135,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_points_assists",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": 0.0,
         "mae_last10": 25.0,
@@ -810,7 +1175,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_points_rebounds": {
         "always_over": {
@@ -868,16 +1234,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_points_rebounds",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": 0.0,
         "mae_last10": 25.0,
@@ -906,7 +1274,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_points_rebounds_assists": {
         "always_over": {
@@ -964,16 +1333,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_points_rebounds_assists",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": 0.0,
         "mae_last10": 50.0,
@@ -1002,7 +1373,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_rebounds": {
         "always_over": {
@@ -1060,16 +1432,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_rebounds",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": 0.0,
         "mae_last10": 0.0,
@@ -1098,7 +1472,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_rebounds_assists": {
         "always_over": {
@@ -1156,16 +1531,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_rebounds_assists",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": 0.0,
         "mae_last10": 25.0,
@@ -1194,7 +1571,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_steals": {
         "always_over": {
@@ -1252,16 +1630,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_steals",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": null,
         "mae_last10": 0.0,
@@ -1290,7 +1670,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       },
       "player_threes": {
         "always_over": {
@@ -1348,16 +1729,18 @@
           "holm_hit_rate_p": 0.004497751124437781,
           "holm_roi_p": 0.004497751124437781,
           "margin": 0.0,
+          "margin_hit_grid_edge": true,
           "market": "player_threes",
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:51:21+00:00",
+          "recorded_at": "2026-12-03T05:58:25+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312,
-          "ticket_id": "SPO-164"
+          "ticket_id": "SPO-164",
+          "unposted_line_skips": 0
         },
         "correlation_prediction_vs_line": null,
         "mae_last10": 0.0,
@@ -1386,7 +1769,8 @@
           "roi_ci_low": 0.9090909090909092,
           "roi_p_value": 0.0004997501249375312
         },
-        "test_rows": 20
+        "test_rows": 20,
+        "unposted_line_skips": 0
       }
     }
   },
@@ -1485,15 +1869,23 @@
     "injury_coverage_train": {
       "any_injury_value_share": 0.0,
       "claim_injury_effect": false,
-      "recorded_injury_value_share": 0.0,
+      "missing_report_flag_counts_as_coverage": false,
       "note": "Injury rows in the history database do not have player ids yet, so these columns may be near-empty. The shares below are coverage only. They are not an injury effect.",
       "player_p_out_share": 0.0,
+      "recorded_injury_value_share": 0.0,
       "row_count": 60,
       "rows_with_any_injury_value": 0,
-      "rows_with_recorded_injury_value": 0,
       "rows_with_player_p_out": 0,
-      "zero_counts_as_coverage": false
+      "rows_with_recorded_injury_value": 0,
+      "zero_counts_as_coverage": true
     },
+    "margin_fit_dates": [
+      "2025-01-15",
+      "2025-12-01"
+    ],
+    "margin_held_out_dates": [
+      "2026-01-15"
+    ],
     "markets": {
       "player_assists": {
         "real_opener_subset": {
@@ -1561,7 +1953,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -1574,7 +1966,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -1593,6 +1985,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -1617,7 +2024,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -1684,7 +2092,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -1697,7 +2105,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -1712,35 +2120,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -1765,7 +2163,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_blocks": {
@@ -1828,32 +2227,6 @@
               "roi": null,
               "roi_ci_high": null,
               "roi_ci_low": null
-            },
-            {
-              "eligible": false,
-              "hit_rate": null,
-              "hit_rate_ci_high": null,
-              "hit_rate_ci_low": null,
-              "margin": 0.5,
-              "n_dates": 0,
-              "n_picks": 0,
-              "n_priced": 0,
-              "roi": null,
-              "roi_ci_high": null,
-              "roi_ci_low": null
-            },
-            {
-              "eligible": false,
-              "hit_rate": null,
-              "hit_rate_ci_high": null,
-              "hit_rate_ci_low": null,
-              "margin": 1.0,
-              "n_dates": 0,
-              "n_picks": 0,
-              "n_priced": 0,
-              "roi": null,
-              "roi_ci_high": null,
-              "roi_ci_low": null
             }
           ],
           "mae_last10": null,
@@ -1867,6 +2240,19 @@
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
             "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0
+            ],
+            "hit_grid_edge": false,
+            "margin": 0.0,
+            "residual_sd": null,
+            "scaled": false,
+            "selection_dates": [
+              "2026-01-15"
+            ],
+            "used_fallback": true
           },
           "model": {
             "bootstrap_cluster": "game date",
@@ -1890,7 +2276,8 @@
             "roi_ci_low": null,
             "roi_p_value": null
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -1951,32 +2338,6 @@
               "roi": null,
               "roi_ci_high": null,
               "roi_ci_low": null
-            },
-            {
-              "eligible": false,
-              "hit_rate": null,
-              "hit_rate_ci_high": null,
-              "hit_rate_ci_low": null,
-              "margin": 0.5,
-              "n_dates": 0,
-              "n_picks": 0,
-              "n_priced": 0,
-              "roi": null,
-              "roi_ci_high": null,
-              "roi_ci_low": null
-            },
-            {
-              "eligible": false,
-              "hit_rate": null,
-              "hit_rate_ci_high": null,
-              "hit_rate_ci_low": null,
-              "margin": 1.0,
-              "n_dates": 0,
-              "n_picks": 0,
-              "n_priced": 0,
-              "roi": null,
-              "roi_ci_high": null,
-              "roi_ci_low": null
             }
           ],
           "mae_last10": null,
@@ -1985,35 +2346,23 @@
           "mae_rows": 0,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": null,
-                "margin": 0.0,
-                "n_dates": 0,
-                "n_picks": 0,
-                "n_priced": 0,
-                "roi": null
-              },
-              {
-                "hit_rate": null,
-                "margin": 0.5,
-                "n_dates": 0,
-                "n_picks": 0,
-                "n_priced": 0,
-                "roi": null
-              },
-              {
-                "hit_rate": null,
-                "margin": 1.0,
-                "n_dates": 0,
-                "n_picks": 0,
-                "n_priced": 0,
-                "roi": null
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0
+            ],
+            "hit_grid_edge": false,
+            "margin": 0.0,
+            "residual_sd": null,
+            "scaled": false,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": true
           },
           "model": {
@@ -2038,7 +2387,8 @@
             "roi_ci_low": null,
             "roi_p_value": null
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_points": {
@@ -2107,7 +2457,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2120,7 +2470,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2139,6 +2489,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -2163,7 +2528,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -2230,7 +2596,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -2243,7 +2609,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -2258,35 +2624,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -2311,7 +2667,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_points_assists": {
@@ -2380,7 +2737,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2393,7 +2750,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2412,6 +2769,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -2436,7 +2808,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -2503,7 +2876,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -2516,7 +2889,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -2531,35 +2904,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -2584,7 +2947,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_points_rebounds": {
@@ -2653,7 +3017,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2666,7 +3030,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2685,6 +3049,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -2709,7 +3088,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -2776,7 +3156,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -2789,7 +3169,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -2804,35 +3184,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -2857,7 +3227,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_points_rebounds_assists": {
@@ -2926,7 +3297,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2939,7 +3310,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -2958,6 +3329,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -2982,7 +3368,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -3049,7 +3436,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3062,7 +3449,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3077,35 +3464,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -3130,7 +3507,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_rebounds": {
@@ -3199,7 +3577,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -3212,7 +3590,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -3231,6 +3609,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -3255,7 +3648,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -3322,7 +3716,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3335,7 +3729,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3350,35 +3744,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -3403,7 +3787,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_rebounds_assists": {
@@ -3472,7 +3857,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -3485,7 +3870,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -3504,6 +3889,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -3528,7 +3928,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -3595,7 +3996,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943011587688e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3608,7 +4009,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 0.00013449886023175376,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3623,35 +4024,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943011587688e-05,
+              0.00013449886023175376
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 0.00013449886023175376,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -3676,7 +4067,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_steals": {
@@ -3745,7 +4137,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943775589572e-06,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -3758,7 +4150,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 1.3449887551179144e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -3777,6 +4169,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943775589572e-06,
+              1.3449887551179144e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3449887551179144e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -3801,7 +4208,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -3868,7 +4276,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943775589572e-06,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3881,7 +4289,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 1.3449887551179144e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -3896,35 +4304,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943775589572e-06,
+              1.3449887551179144e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3449887551179144e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -3949,7 +4347,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       },
       "player_threes": {
@@ -4018,7 +4417,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943775589572e-06,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -4031,7 +4430,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 1.3449887551179144e-05,
               "n_dates": 3,
               "n_picks": 30,
               "n_priced": 30,
@@ -4050,6 +4449,21 @@
             "margin": 0.0,
             "rows": "caller",
             "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943775589572e-06,
+              1.3449887551179144e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3449887551179144e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -4074,7 +4488,8 @@
             "roi_ci_low": 0.9090909090909093,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 30
+          "test_rows": 30,
+          "unposted_line_skips": 0
         },
         "validation_with_line": {
           "always_over": {
@@ -4141,7 +4556,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 0.5,
+              "margin": 6.724943775589572e-06,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -4154,7 +4569,7 @@
               "hit_rate": 1.0,
               "hit_rate_ci_high": 1.0,
               "hit_rate_ci_low": 1.0,
-              "margin": 1.0,
+              "margin": 1.3449887551179144e-05,
               "n_dates": 5,
               "n_picks": 50,
               "n_priced": 50,
@@ -4169,35 +4584,25 @@
           "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
-            "grid": [
-              {
-                "hit_rate": 1.0,
-                "margin": 0.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 0.5,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              },
-              {
-                "hit_rate": 1.0,
-                "margin": 1.0,
-                "n_dates": 3,
-                "n_picks": 60,
-                "n_priced": 60,
-                "roi": 0.9090909090909088
-              }
-            ],
+            "grid": [],
             "margin": 0.0,
-            "rows": "train",
-            "rule": "highest train ROI, then hit rate, then the smaller margin",
+            "rows": "caller",
+            "rule": "margin was passed in and was not chosen here",
+            "used_fallback": false
+          },
+          "margin_detail": {
+            "grid": [
+              0.0,
+              6.724943775589572e-06,
+              1.3449887551179144e-05
+            ],
+            "hit_grid_edge": true,
+            "margin": 0.0,
+            "residual_sd": 1.3449887551179144e-05,
+            "scaled": true,
+            "selection_dates": [
+              "2026-01-15"
+            ],
             "used_fallback": false
           },
           "model": {
@@ -4222,7 +4627,8 @@
             "roi_ci_low": 0.909090909090909,
             "roi_p_value": 0.0004997501249375312
           },
-          "test_rows": 50
+          "test_rows": 50,
+          "unposted_line_skips": 0
         }
       }
     },
