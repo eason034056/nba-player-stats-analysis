@@ -45,13 +45,13 @@ def test_may_replace_truth_table_names_the_reopenable_methods() -> None:
     assert _REOPENABLE == _OPEN
     assert _OPEN.isdisjoint(_CLOSED)
     for method in _OPEN | _CLOSED:
-        assert _may_replace(None, method, 88001) is True
-        assert _may_replace(None, method, None) is True
-        assert _may_replace(88001, method, 88001) is True
-        assert _may_replace(88001, method, None) is False
-        assert _may_replace(88001, method, 77011) is (method in _OPEN)
-    assert _may_replace(88001, "exact_other_season", 77011) is True
-    assert _may_replace(88001, "ambiguous", 77011) is True
+        assert _may_replace(None, method, 88001, "exact_team_season") is True
+        assert _may_replace(None, method, None, "exact_team_season") is True
+        assert _may_replace(88001, method, 88001, "exact_team_season") is True
+        assert _may_replace(88001, method, None, "exact_team_season") is False
+        assert _may_replace(88001, method, 77011, "exact_team_season") is (method in _OPEN)
+    assert _may_replace(88001, "exact_other_season", 77011, "exact_team_season") is True
+    assert _may_replace(88001, "ambiguous", 77011, "exact_team_season") is True
     assert "AND match_method IS NULL" in _UPDATE_ROW
 
 

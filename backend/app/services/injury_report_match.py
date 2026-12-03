@@ -25,6 +25,8 @@ from app.services.injury_report_names import (
     AMBIGUOUS,
     AMBIGUOUS_G_LEAGUE,
     EXACT_OTHER_SEASON,
+    EXACT_SEASON,
+    EXACT_TEAM_SEASON,
     UNMATCHED,
     UNMATCHED_G_LEAGUE,
     CatalogPlayer,
@@ -115,20 +117,21 @@ RETURNING 1
 # QA rows keep this method. Re-ingest already leaves it alone.
 _HELD = "held"
 
-# A different non-null id may replace a stored id only when the stored
-# method is in this set. ``exact_other_season`` is here so a wrong
-# cross-season id can be corrected on a later rematch. ``exact_team_season``,
-# ``exact_season``, ``fuzzy_team``, ``surname_initial``, ``held``, and a
-# null method stay closed. A clear to null is always refused.
-_REOPENABLE = frozenset(
-    {
-        UNMATCHED,
-        UNMATCHED_G_LEAGUE,
-        AMBIGUOUS,
-        AMBIGUOUS_G_LEAGUE,
-        EXACT_OTHER_SEASON,
-    }
+# The four unresolved methods may take any different non-null id.
+_UNRESOLVED = frozenset(
+    {UNMATCHED, UNMATCHED_G_LEAGUE, AMBIGUOUS, AMBIGUOUS_G_LEAGUE}
 )
+
+# ``exact_other_season`` may change id only for an exact decision.
+# Fuzzy and the surname initial run before the cross-season step, so a
+# near name must not replace the stored id while that player is still
+# in the catalog. A clear to null is always refused.
+_EXACT_OTHER_SEASON_UPGRADES = frozenset({EXACT_TEAM_SEASON, EXACT_SEASON})
+
+# Methods that may be reopened at all. ``exact_other_season`` is in this
+# set, and ``_EXACT_OTHER_SEASON_UPGRADES`` says which new methods may
+# actually replace its id.
+_REOPENABLE = _UNRESOLVED | frozenset({EXACT_OTHER_SEASON})
 
 
 @dataclass(frozen=True)
@@ -349,12 +352,15 @@ def _may_replace(
     stored_id: int | None,
     stored_method: str | None,
     new_id: int | None,
+    new_method: str | None,
 ) -> bool:
     """True when the new decision may be written on this row.
 
-    A null ``stored_id`` is filled. The same id may change method. A
-    different non-null id is written only when ``stored_method`` is in
-    ``_REOPENABLE``. A non-null stored id is never replaced by null.
+    A null ``stored_id`` is filled. A non-null stored id is never
+    replaced by null. The same id may change method. A different id is
+    written when ``stored_method`` is one of the four unresolved
+    methods. ``exact_other_season`` may change id only when
+    ``new_method`` is ``exact_team_season`` or ``exact_season``.
     """
     if stored_id is None:
         return True
@@ -362,7 +368,11 @@ def _may_replace(
         return False
     if new_id == stored_id:
         return True
-    return stored_method in _REOPENABLE
+    if stored_method in _UNRESOLVED:
+        return True
+    if stored_method == EXACT_OTHER_SEASON:
+        return new_method in _EXACT_OTHER_SEASON_UPGRADES
+    return False
 
 
 async def rematch_injury_rows(
@@ -378,10 +388,11 @@ async def rematch_injury_rows(
     A row whose ``match_method`` is ``held`` is counted and not updated.
     Any other row is matched again. A stored non-null id is kept when
     this pass would clear it or replace it with a different player,
-    unless the stored method is in ``_REOPENABLE``. That set is the four
-    unresolved methods plus ``exact_other_season``, so a wrong
-    cross-season id can be corrected. A refused row is counted as
-    ``kept``. A null id is filled. The same id may change method.
+    unless the stored method is unresolved, or it is ``exact_other_season``
+    and the new method is ``exact_team_season`` or ``exact_season``. A
+    fuzzy or initial near-name does not replace a cross-season id. A
+    refused row is counted as ``kept``. A null id is filled. The same
+    id may change method.
     ``dry_run`` true does not update and does not insert into ``players``.
     A second call updates nothing, because the stored values already
     equal the decisions that this pass is allowed to write.
@@ -418,7 +429,9 @@ async def rematch_injury_rows(
         method = decision.match_method
         stored_id = row["bdl_player_id"]
         stored_method = row["match_method"]
-        if not _may_replace(stored_id, stored_method, decision.bdl_player_id):
+        if not _may_replace(
+            stored_id, stored_method, decision.bdl_player_id, method
+        ):
             if isinstance(stored_method, str):
                 tallies[(season, stored_method)] = (
                     tallies.get((season, stored_method), 0) + 1

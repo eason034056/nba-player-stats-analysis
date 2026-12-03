@@ -102,14 +102,14 @@ def test_may_replace_allows_a_different_id_only_when_reopenable() -> None:
         "held",
     )
     for method in methods:
-        assert _may_replace(None, method, 5) is True
-        assert _may_replace(None, method, None) is True
-        assert _may_replace(5, method, 5) is True
-        assert _may_replace(5, method, None) is False
-        assert _may_replace(5, method, 9) is (method in _REOPENABLE)
-    assert _may_replace(5, "exact_team_season", 9) is False
-    assert _may_replace(5, "fuzzy_team", 9) is False
-    assert _may_replace(5, "exact_other_season", 9) is True
+        assert _may_replace(None, method, 5, "exact_team_season") is True
+        assert _may_replace(None, method, None, "exact_team_season") is True
+        assert _may_replace(5, method, 5, "exact_team_season") is True
+        assert _may_replace(5, method, None, "exact_team_season") is False
+        assert _may_replace(5, method, 9, "exact_team_season") is (method in _REOPENABLE)
+    assert _may_replace(5, "exact_team_season", 9, "exact_team_season") is False
+    assert _may_replace(5, "fuzzy_team", 9, "fuzzy_team") is False
+    assert _may_replace(5, "exact_other_season", 9, "exact_team_season") is True
 
 
 @pytest.mark.asyncio

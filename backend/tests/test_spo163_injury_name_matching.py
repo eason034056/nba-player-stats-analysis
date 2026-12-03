@@ -504,8 +504,8 @@ async def test_a_near_name_does_not_replace_a_stored_exact_id(
     """
     from app.services.injury_report_match import _may_replace, rematch_injury_rows
 
-    assert _may_replace(88001, "exact_team_season", 77021) is False
-    assert _may_replace(88001, "unmatched", 77021) is True
+    assert _may_replace(88001, "exact_team_season", 77021, "fuzzy_team") is False
+    assert _may_replace(88001, "unmatched", 77021, "fuzzy_team") is True
     await db.execute(
         """
         INSERT INTO nba_injury_report_rows (
@@ -531,6 +531,47 @@ async def test_a_near_name_does_not_replace_a_stored_exact_id(
     second = await rematch_injury_rows(db, league="nba", catalog=near, dry_run=False)
     assert second.updated == 0
     assert await _rows(db) == before
+
+
+@pytest.mark.asyncio
+async def test_an_exact_match_replaces_a_cross_season_id(
+    db: asyncpg.Connection,
+) -> None:
+    """A wrong cross-season id is replaced only by an exact decision.
+
+    ``exact_team_season`` and ``exact_season`` may change the id.
+    ``fuzzy_team`` and ``surname_initial`` may not. A second pass
+    updates nothing.
+    """
+    from app.services.injury_report_match import _may_replace, rematch_injury_rows
+
+    assert _may_replace(88001, "exact_other_season", 77011, "exact_team_season") is True
+    assert _may_replace(88001, "exact_other_season", 77012, "exact_season") is True
+    assert _may_replace(88001, "exact_other_season", 77021, "fuzzy_team") is False
+    assert _may_replace(88001, "exact_other_season", 77031, "surname_initial") is False
+    await db.execute(
+        """
+        INSERT INTO nba_injury_report_rows (
+            league, report_at, game_date, game_time_et, matchup, team_name,
+            bdl_game_id, bdl_team_id, player_raw, bdl_player_id, match_method,
+            status, reason, not_yet_submitted, all_players_available
+        ) VALUES (
+            'nba', $1, '2024-01-15', '07:00 (ET)', 'BOS@NYK', 'Boston Celtics',
+            701, 2, 'Zzebrafi, Quinn', 88001, 'exact_other_season',
+            'Out', 'Rest', false, false
+        )
+        """,
+        datetime(2024, 1, 15, 22, 30, tzinfo=UTC),
+    )
+    catalog = _catalog(_player(77011, "Quinn", "Zzebrafi", (2, 2023)))
+    report = await rematch_injury_rows(db, league="nba", catalog=catalog, dry_run=False)
+    assert report.updated == 1
+    assert report.kept == ()
+    row = (await _rows(db))[0]
+    assert row["bdl_player_id"] == 77011
+    assert row["match_method"] == "exact_team_season"
+    second = await rematch_injury_rows(db, league="nba", catalog=catalog, dry_run=False)
+    assert second.updated == 0
 
 
 def test_g_league_is_a_whole_word() -> None:
