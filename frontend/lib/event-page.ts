@@ -9,6 +9,7 @@
 import { format, parseISO } from "date-fns";
 import { enUS } from "date-fns/locale";
 
+import { modelGateStatus, modelIneligibleCopy, probabilitySourceLabel } from "./model-gate";
 import { nbaTierFace, tierFromBackend, tierProbability } from "./nba-card";
 import { canonicalInjuryTag, injuryTag, type InjuryTag } from "./injury-tag";
 import { injuryTagForPlayer, isOutPick, isPlayerOutInGame } from "./picks-board";
@@ -904,6 +905,8 @@ export interface OurReadModel {
   listedOut: boolean;
   /** Injury chip for this read. Null when the player has no status word. */
   injury: InjuryTag | null;
+  /** Sentence when this market has no model-based pick. Null when Out wins, or the gate is quiet. */
+  modelNote: string | null;
 }
 
 function sameLine(a: number | null | undefined, b: number | null): boolean {
@@ -1050,22 +1053,34 @@ function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
-export type OtherSideSource = "model" | "history";
+export type OtherSideSource = "model" | "history" | "blend";
+
+/**
+ * True when the opposite-side number is 1 − combined_probability.
+ * "model" is that complement while the gate is missing or eligible.
+ * "blend" is the same complement after the gate closes. The slip has no
+ * other tag for a combined probability. "history" is the historical field.
+ */
+export function otherSideStoresBlend(source: OtherSideSource): boolean {
+  return source === "model" || source === "blend";
+}
 
 /**
  * Rate for the opposite-side slip button.
  * A finite `combined_probability` stores `1 − combined_probability`, clamped
- * to [0, 1], matching the model bar. Null, NaN, and non-finite values keep
- * the historical opposite field when that field is finite. A null result
- * means the caller should try the history response, then hide the button.
- * This does not choose a tier.
+ * to [0, 1]. The source is "blend" when the gate is closed and "model"
+ * otherwise. Null, NaN, and non-finite values keep the historical opposite
+ * field when that field is finite. A null result means the caller should
+ * try the history response, then hide the button. This does not choose a tier.
  */
 export function nbaOtherSideProbability(
   combined: number | null | undefined,
   historical: number | null | undefined,
+  modelGate?: string | null,
 ): { probability: number; source: OtherSideSource } | null {
   if (finite(combined)) {
-    return { probability: clamp01(1 - combined), source: "model" };
+    const source: OtherSideSource = modelGateStatus(modelGate) === "ineligible" ? "blend" : "model";
+    return { probability: clamp01(1 - combined), source };
   }
   if (finite(historical)) {
     return { probability: clamp01(historical), source: "history" };
@@ -1073,12 +1088,17 @@ export function nbaOtherSideProbability(
   return null;
 }
 
-function modelSplit(combined: number, side: "over" | "under", binary: boolean): FairSplit {
+function modelSplit(
+  combined: number,
+  side: "over" | "under",
+  binary: boolean,
+  modelGate: string | null | undefined,
+): FairSplit {
   const lean = clamp01(combined);
   const over = side === "over" ? lean : 1 - lean;
   const under = 1 - over;
   return {
-    sourceLabel: "Model",
+    sourceLabel: probabilitySourceLabel(modelGate),
     overLabel: binary ? "Yes" : "Over",
     underLabel: binary ? "No" : "Under",
     overText: formatTierPercent(over),
@@ -1140,6 +1160,7 @@ function buildNbaRead(args: {
         pick != null && isOutPick(pick)
           ? injuryTag(pick.injury_status_raw, pick.injury_status) ?? canonicalInjuryTag("out")
           : canonicalInjuryTag("out"),
+      modelNote: null,
     };
   }
   if (!pick) {
@@ -1159,6 +1180,7 @@ function buildNbaRead(args: {
         leanProbability: null,
         listedOut: false,
         injury: null,
+        modelNote: modelIneligibleCopy(postedRead.model_gate),
       };
     }
     return {
@@ -1175,6 +1197,7 @@ function buildNbaRead(args: {
       leanProbability: null,
       listedOut: false,
       injury: null,
+      modelNote: null,
     };
   }
   const direction = pick.direction === "under" ? "under" : "over";
@@ -1203,22 +1226,23 @@ function buildNbaRead(args: {
   // Primary stores pick.probability. The number beside a tier is
   // tierProbability, floored. The other side stores 1 − combined_probability
   // when that blend is finite, on both `probability` and
-  // `combined_probability`, so the slip saves the same complement the model
-  // bar draws. The tier stays null. When the blend is missing, fall back to
-  // the pick's opposite field (p_under / p_over), then the /history rate for
-  // that side and line. That fallback leaves combined_probability null and
-  // the button says History. The printed percent is formatTierPercent, the
-  // same floor the slip card uses. This does not choose a tier.
+  // `combined_probability`, so the slip saves the same complement the bar
+  // draws. A closed gate tags that complement "blend" instead of "model".
+  // The tier stays null. When the blend is missing, fall back to the pick's
+  // opposite field (p_under / p_over), then the /history rate for that side
+  // and line. That fallback leaves combined_probability null and the button
+  // says History. The printed percent is formatTierPercent, the same floor
+  // the slip card uses. This does not choose a tier.
   let other: SlipSeed | null = null;
   const oppositeField = otherDirection === "over" ? pick.p_over : pick.p_under;
-  const decided = nbaOtherSideProbability(pick.combined_probability, oppositeField);
+  const decided = nbaOtherSideProbability(pick.combined_probability, oppositeField, pick.model_gate);
   if (decided) {
     other = {
       ...primary,
       direction: otherDirection,
       probability: decided.probability,
       tier: null,
-      combined_probability: decided.source === "model" ? decided.probability : null,
+      combined_probability: otherSideStoresBlend(decided.source) ? decided.probability : null,
     };
   } else {
     const otherSide = historySide(args.history, pick.threshold, otherDirection);
@@ -1234,7 +1258,7 @@ function buildNbaRead(args: {
     }
   }
   const bar = finite(pick.combined_probability)
-    ? modelSplit(pick.combined_probability, direction, args.binary)
+    ? modelSplit(pick.combined_probability, direction, args.binary, pick.model_gate)
     : null;
   return {
     player: args.player,
@@ -1250,6 +1274,7 @@ function buildNbaRead(args: {
     leanProbability: finite(pick.probability) ? pick.probability : null,
     listedOut: false,
     injury: injuryTag(pick.injury_status_raw, pick.injury_status),
+    modelNote: modelIneligibleCopy(pick.model_gate),
   };
 }
 

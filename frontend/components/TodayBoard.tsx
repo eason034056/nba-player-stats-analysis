@@ -87,10 +87,18 @@ function ReadFace({
       </div>
       <div className="flex items-end justify-between gap-2.5">
         <div className="text-[15px] font-semibold">{read.propText}</div>
-        <div className="font-mono text-prob font-bold text-accent">
-          {read.probabilityText}
+        <div className="flex flex-col items-end gap-1">
+          {read.rateLabel ? (
+            <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-gray-light">
+              {read.rateLabel}
+            </div>
+          ) : null}
+          <div className="font-mono text-prob font-bold text-accent">
+            {read.probabilityText}
+          </div>
         </div>
       </div>
+      {read.modelNote ? <p className="text-xs leading-5 text-gray-light">{read.modelNote}</p> : null}
     </Link>
   );
 }
@@ -105,6 +113,7 @@ function GameTopRead({ game }: { game: TodayGameCard }) {
         <div className="mt-1 text-sm font-semibold text-ink">
           {game.topText ?? "No read on this game"}
         </div>
+        {game.modelNote ? <p className="mt-1 text-xs leading-5 text-muted">{game.modelNote}</p> : null}
         {game.injury ? (
           <div className="mt-1.5">
             <InjuryStatusTag tag={game.injury} />
@@ -112,13 +121,18 @@ function GameTopRead({ game }: { game: TodayGameCard }) {
         ) : null}
       </div>
       {game.showProbability && game.topProbabilityText ? (
-        <div
-          className={cn(
-            "shrink-0 rounded-mark px-2.5 py-1.5 font-mono text-sm font-bold",
-            game.tier ? TIER_CLASS[game.tier.name] : "bg-pass text-ink-2",
-          )}
-        >
-          {game.topProbabilityText}
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          {game.rateLabel ? (
+            <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">{game.rateLabel}</div>
+          ) : null}
+          <div
+            className={cn(
+              "rounded-mark px-2.5 py-1.5 font-mono text-sm font-bold",
+              game.tier ? TIER_CLASS[game.tier.name] : "bg-pass text-ink-2",
+            )}
+          >
+            {game.topProbabilityText}
+          </div>
         </div>
       ) : null}
     </>
@@ -302,19 +316,29 @@ function GamesBlock({
                   </span>
                   {game.injury ? <InjuryStatusTag tag={game.injury} /> : null}
                 </div>
+                {game.modelNote ? (
+                  <p className="mt-1 text-xs leading-5 text-muted">{game.modelNote}</p>
+                ) : null}
               </div>
               <div className="flex shrink-0 flex-col items-end gap-2">
                 {game.time && (
                   <div className="font-mono text-xs font-semibold text-muted">{game.time}</div>
                 )}
                 {game.showProbability && game.topProbabilityText ? (
-                  <div
-                    className={cn(
-                      "rounded-mark-sm px-2 py-1 font-mono text-[13px] font-bold",
-                      game.tier ? TIER_CLASS[game.tier.name] : "bg-pass text-ink-2",
-                    )}
-                  >
-                    {game.topProbabilityText}
+                  <div className="flex flex-col items-end gap-1">
+                    {game.rateLabel ? (
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">
+                        {game.rateLabel}
+                      </div>
+                    ) : null}
+                    <div
+                      className={cn(
+                        "rounded-mark-sm px-2 py-1 font-mono text-[13px] font-bold",
+                        game.tier ? TIER_CLASS[game.tier.name] : "bg-pass text-ink-2",
+                      )}
+                    >
+                      {game.topProbabilityText}
+                    </div>
                   </div>
                 ) : null}
               </div>

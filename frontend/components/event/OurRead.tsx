@@ -193,6 +193,9 @@ export function OurRead({
                 {model.headlineMarket ? <span className="text-brand-soft">{model.headlineMarket}</span> : null}
               </div>
               <p className="text-sm text-ink md:text-[15px]">{model.caption}</p>
+              {model.modelNote ? (
+                <p className="text-sm text-ink md:text-[15px]">{model.modelNote}</p>
+              ) : null}
             </div>
             {isError ? <p className="text-sm font-semibold text-red">{errorText ?? "The odds request failed."}</p> : null}
             {model.bar ? <SplitBar bar={model.bar} showSource /> : null}

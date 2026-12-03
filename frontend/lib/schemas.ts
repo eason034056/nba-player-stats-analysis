@@ -53,6 +53,27 @@ export const eventLineupStatusSchema = z.object({
 export type EventLineupStatus = z.infer<typeof eventLineupStatusSchema>;
 
 /**
+ * Why a model number is or is not on a pick or read.
+ * A missing key and JSON null both stay absent, so an older cache is not
+ * treated as ineligible. A present string is kept exactly as sent.
+ * A value that is not a string is not a reason. On a pick or a prop read it
+ * becomes a closed reason so one bad field does not drop the whole list.
+ * On a top read the strict schema still fails, and the event turns that one
+ * read into null.
+ */
+const CLOSED_MODEL_GATE = "ineligible: malformed eligibility entry";
+
+function keepGateString(value: string | null | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+const modelGateInput = z.union([z.string(), z.null()]).optional();
+
+export const modelGateStrictSchema = modelGateInput.transform(keepGateString);
+
+export const modelGateSchema = modelGateInput.catch(CLOSED_MODEL_GATE).transform(keepGateString);
+
+/**
  * Best stored daily pick for one event, joined by the events route.
  * `market` is a BALLDONTLIE market key (`player_points`), not the CSV metric (`points`).
  * A broken object becomes null so one bad row does not drop the slate.
@@ -63,6 +84,7 @@ export const topReadSchema = z.object({
   side: z.enum(["over", "under"]),
   line: z.number().finite(),
   probability: z.number().finite().min(0).max(1),
+  model_gate: modelGateStrictSchema,
 });
 
 export type TopRead = z.infer<typeof topReadSchema>;
@@ -520,6 +542,7 @@ export const dailyPickSchema = z.object({
   
   // Nullable. The board omits a tag when the value is null.
   has_projection: z.boolean().optional().default(false),
+  model_gate: modelGateSchema,
   projected_value: z.number().nullable().optional(),
   projected_minutes: z.number().nullable().optional(),
   edge: z.number().nullable().optional(),
@@ -676,6 +699,7 @@ export const propReadSchema = z.object({
   combined_probability: unitProbability.nullable().optional().catch(null),
   tier: z.enum(["Strong play", "Playable", "Lean"]).nullable().optional().catch(null),
   signals: z.array(pickSignalSchema).nullable().optional().catch(null),
+  model_gate: modelGateSchema,
 });
 
 export type PropRead = z.infer<typeof propReadSchema>;

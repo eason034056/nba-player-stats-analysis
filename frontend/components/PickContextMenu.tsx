@@ -28,6 +28,7 @@ import { useBetSlip } from "@/contexts/BetSlipContext";
 import { reverseSlipPick, slipPickFromDaily } from "@/lib/bet-slip-board";
 import { buildEventDetailHref } from "@/lib/event-detail-link";
 import { metricToMarket } from "@/lib/metric-to-market";
+import { closedRateLabel } from "@/lib/model-gate";
 import { type DailyPick } from "@/lib/schemas";
 
 // ==================== Type Definitions ====================
@@ -98,6 +99,7 @@ export function PickContextMenu({
    * "over" → "Over", "under" → "Under"
    */
   const reverseDirectionLabel = reverseDirection === "over" ? "Over" : "Under";
+  const rateLabel = closedRateLabel(pick.model_gate);
 
   /**
    * existingPick - Existing pick in bet slip with same player+metric
@@ -281,6 +283,11 @@ export function PickContextMenu({
         <p className="text-xs text-gray">
           {pick.metric.charAt(0).toUpperCase() + pick.metric.slice(1)} {pick.direction} {pick.threshold}
         </p>
+        {rateLabel ? (
+          <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-gray">
+            {rateLabel}
+          </p>
+        ) : null}
       </div>
 
       {/* Menu Options */}
