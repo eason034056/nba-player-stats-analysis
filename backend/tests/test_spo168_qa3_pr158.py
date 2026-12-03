@@ -166,13 +166,12 @@ def test_label_value_mismatch_raises_in_both_directions() -> None:
 
 
 def test_last10_flag_accepts_a_number_that_equals_last5() -> None:
-    """``last10_pregame`` true skips the value check.
+    """A last-10 flag whose stored number is the last-5 mean raises.
 
     The columns say last-10 is 12 and last-5 is 8. The stored number is 8,
-    the last-5 mean, and the label says ``last10``. ``_accepted_baseline_window``
-    returns ``last10`` on the flag alone, so the row is scored and the
-    fallback count stays 0. The baseline error is ``|12 - 8|``, the last-5
-    number, while the block still calls that row last-10.
+    the last-5 mean, and the label says ``last10``. The last-10 columns are
+    on the row, so the stored number has to match their sum. It does not,
+    and the scorer raises.
     """
     row = _points(
         actual=12,
@@ -183,14 +182,9 @@ def test_last10_flag_accepts_a_number_that_equals_last5() -> None:
         pts_last_10=12.0,
         pts_last_5=8.0,
     )
-    assert _accepted_baseline_window(row, "player_points") == "last10"
-    scored = mae_vs_last10([row])["player_points"]
-    assert scored == {
-        "mae": 2.0,
-        "naive_last10_mae": 4.0,
-        "row_count": 1,
-        "last5_fallback_row_count": 0,
-    }
+    assert _accepted_baseline_window(row, "player_points") is None
+    with pytest.raises(MultiseasonError, match="shifted pre-game"):
+        mae_vs_last10([row])
 
 
 def test_missing_label_keeps_the_last10_flag_ahead_of_last5_columns() -> None:
