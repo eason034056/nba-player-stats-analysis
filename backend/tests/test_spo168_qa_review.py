@@ -26,6 +26,7 @@ from app.ml.build_dataset import (
     parse_seasons,
 )
 from app.ml.features import features_for_target
+from app.ml.line_free import LineFreeError
 from app.ml.game_odds import ODDS_COLUMNS
 from app.ml.labels import CATALOG_MARKETS
 from app.ml.load import GameRecord, StatRecord
@@ -34,6 +35,7 @@ from app.ml.multiseason import (
     _assert_train_before_score,
     assert_line_free_features,
     blocked_feature_names,
+    is_denied_feature,
     line_free_feature_names,
     line_free_matrix,
     mae_vs_last10,
@@ -108,7 +110,6 @@ def test_allow_lists_match_and_deny_rules_diverge() -> None:
         "team_implied_moneyline",
         "opp_implied_moneyline",
         "VIG",
-        "vigorish",
     )
     # This branch blocks these. PR #150's is_denied_feature does not.
     pr151_only = (
@@ -122,13 +123,18 @@ def test_allow_lists_match_and_deny_rules_diverge() -> None:
     for name in pr150_only:
         assert _pr150_denied(name) is True
         assert _blocked(name) is True
-        with pytest.raises(MultiseasonError, match="blocked column"):
+        with pytest.raises(LineFreeError, match="not line-free"):
             assert_line_free_features((name,))
     for name in pr151_only:
         assert _pr150_denied(name) is False
         assert _blocked(name) is True
-        with pytest.raises(MultiseasonError, match="blocked column"):
+        with pytest.raises(LineFreeError, match="not line-free"):
             assert_line_free_features((name,))
+    # ``vigorous`` is not the token ``vig``. The shared rule allows the name.
+    # The allow-list still keeps it out of the matrix.
+    assert is_denied_feature("vigorous") is False
+    with pytest.raises(LineFreeError, match="not line-free"):
+        assert_line_free_features(("vigorous",))
 
 
 @pytest.mark.parametrize(
@@ -157,7 +163,7 @@ def test_allow_lists_match_and_deny_rules_diverge() -> None:
 def test_lowercase_line_names_fail_loud(name: str) -> None:
     """A requested line or odds name raises. It is not dropped from X."""
     assert _blocked(name) is True
-    with pytest.raises(MultiseasonError, match="blocked column"):
+    with pytest.raises(LineFreeError, match="not line-free"):
         line_free_matrix(pd.DataFrame(_legal_rows()), names=("is_home", name))
 
 
@@ -185,7 +191,7 @@ def test_mixed_case_closing_price_and_suffix_odds_fail_at_the_allow_list(name: s
     columns, including ``closing_*``, ``price``, and ``Opening_Total``.
     """
     assert _blocked(name) is True
-    with pytest.raises(MultiseasonError, match="blocked column"):
+    with pytest.raises(LineFreeError, match="not line-free"):
         line_free_matrix(pd.DataFrame(_legal_rows()), names=("is_home", name))
 
 
@@ -262,12 +268,12 @@ def multiseason_prediction_records():
     return prediction_records
 
 
-def test_last10_pairs_the_same_rows_and_an_unshifted_value_survives() -> None:
-    """Model MAE and the baseline use one record. An unshifted last-10 is accepted.
+def test_last10_pairs_the_same_rows_and_an_unshifted_value_raises() -> None:
+    """Model MAE and the baseline use one record. A missing pre-game flag raises.
 
     ``naive_projection`` reads ``pts_last_10``, then ``pts_last_5``. It does
-    not read the label. ``mae_vs_last10`` does not check that the column
-    excluded the current game, so a last-10 equal to the actual is scored.
+    not read the label. ``mae_vs_last10`` requires ``last10_pregame`` on a
+    paired row, so a hand-built last-10 is not scored.
     """
     shifted = {"pts_last_10": 4.0, "pts_last_5": 9.0, "y_player_points": 30}
     assert naive_projection(shifted, "player_points") == 4.0
@@ -298,8 +304,8 @@ def test_last10_pairs_the_same_rows_and_an_unshifted_value_survives() -> None:
         {"market": "player_points", "actual": 30, "predicted": 10, "naive_last10": 30},
         {"market": "player_points", "actual": 12, "predicted": 10, "naive_last10": None},
     ]
-    scored = mae_vs_last10(leaked)
-    assert scored["player_points"] == {"mae": 20.0, "naive_last10_mae": 0.0, "row_count": 1}
+    with pytest.raises(MultiseasonError, match="shifted pre-game"):
+        mae_vs_last10(leaked)
 
 
 def test_form_window_drops_the_same_day_game() -> None:
@@ -498,9 +504,9 @@ def test_export_span_gate_is_unwired_and_default_columns_are_unchanged() -> None
 
 
 def test_line_in_x_same_date_mislabel_and_unshifted_baseline_mutations() -> None:
-    """Three mutations raise. The unshifted last-10 mutation is scored."""
+    """A line in the matrix, a date overlap, a mislabeled season, and an unshifted last-10 all raise."""
     frame = pd.DataFrame(_legal_rows())
-    with pytest.raises(MultiseasonError, match="blocked column"):
+    with pytest.raises(LineFreeError, match="not line-free"):
         line_free_matrix(frame, names=line_free_feature_names() + ("line",))
     with pytest.raises(MultiseasonError, match="not before"):
         _assert_train_before_score(
@@ -512,15 +518,14 @@ def test_line_in_x_same_date_mislabel_and_unshifted_baseline_mutations() -> None
     mislabeled.append(_row(season=2020, date="2024-12-01", bdl_game_id=79))
     with pytest.raises(MultiseasonError, match="2024-25"):
         split_multiseason(pd.DataFrame(mislabeled))
-    unshifted = mae_vs_last10(
-        [
-            {
-                "market": "player_points",
-                "actual": 14,
-                "predicted": 10,
-                "naive_last10": 14,
-            }
-        ]
-    )
-    assert unshifted["player_points"]["naive_last10_mae"] == 0.0
-    assert unshifted["player_points"]["row_count"] == 1
+    with pytest.raises(MultiseasonError, match="shifted pre-game"):
+        mae_vs_last10(
+            [
+                {
+                    "market": "player_points",
+                    "actual": 14,
+                    "predicted": 10,
+                    "naive_last10": 14,
+                }
+            ]
+        )

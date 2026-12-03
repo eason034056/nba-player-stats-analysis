@@ -6,19 +6,21 @@ The trainer reads an export. It does not open a database. The risks below are ab
 
 BDL season 2026 is the 2026-27 season. Games on or after 2026-10-01 belong to that season. `split_multiseason` raises when either signal is present. The row is not dropped into an unused bucket, and it is not trained or scored.
 
-`assert_multiseason_line_free_span` raises when an export span is anything other than 2020 through 2025. `export_dataset` does not call that function. The existing injury-clock tests still assemble one 2026 row. The multi-season trainer calls the span check before it builds a fold, and the split raises again if a 2026-27 row is already in the file.
+`assert_multiseason_line_free_span` raises when an export span is anything other than 2020 through 2025. The trainer does not call that function. It calls `assert_frame_season_span` on the seasons present in the frame. `export_dataset` calls neither function. The existing injury-clock tests still assemble one 2026 row. The split raises again if a 2026-27 row is already in the file.
 
 ## The line is not a feature
 
 The matrix is built from `line_free_feature_names` only. That list is box-score form plus injury columns. The guard rejects a prop line, an opening game-odds column, a price, a vig, an implied probability, a line-movement field, a post-tip box score, and a label.
 
-A prop column may remain on the export so the prediction record can store `evaluation_line`. The copy happens after the matrix is built. The fit never receives that column.
+A prop column may remain on the export so the prediction record can store `evaluation_line`. The copy happens after the matrix is built. The fit never receives that column. Book quotes are copied the same way, and only so the pick scorer can price a bet from books that posted that exact line. `line_free` denies `prop_book_quotes_*`. A line no book posted is skipped and counted. The stored American price is not used.
 
 T is still tip minus 3 hours, from the export. Same-day and later games stay out of the form windows under the existing prior-date rule. This split does not add a second clock.
 
 ## Time order
 
-Train is seasons 2020 through 2023. Validation is 2024. The test is 2025. A date has to fall inside the Oct-Jun season named by the season integer. October through December use that calendar year. January through June use the previous October. July, August, and September raise.
+Train is seasons 2020 through 2023. Validation is 2024. The test is 2025. A season integer before 2020 is ignored before the date map and before the regular-season window, so a 2019 row never aborts the split. From 2020 on, a date has to fall inside the season named by the season integer. October through December use that calendar year. January through June use the previous October. 2021-07-01 through 2021-07-31 belong to 2020-21, so a Finals row can be dropped as a playoff. August, September, and any other July still raise.
+
+A `regular_season` label also has to fall inside that season's NBA.com regular-season window. Both ends are inclusive. Play-in and Finals dates are outside it, and a regular_season label on those dates is rejected. The windows are 2020-12-22 through 2021-05-16, 2021-10-19 through 2022-04-10, 2022-10-18 through 2023-04-09, 2023-10-24 through 2024-04-14, 2024-10-22 through 2025-04-13, and 2025-10-21 through 2026-04-12. July 2021 is the 2020-21 Finals, so that label still names the Finals.
 
 For each fold, the latest training date is strictly before the earliest score date. The test fold trains on 2020-21 through 2023-24 only. It does not add 2024-25, so the season used to choose settings is not also inside the test fit.
 
