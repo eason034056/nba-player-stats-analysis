@@ -10,6 +10,7 @@ Nothing here reads a PDF, calls the network, or writes a row.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -112,15 +113,19 @@ class MatchDecision:
     on_review_list: bool
 
 
+# Whole words. ``g league`` and ``g-league`` match. ``big-league`` does not.
+_G_LEAGUE = re.compile(r"\bg[- ]league\b")
+
+
 def is_g_league(reason: str | None, category: str | None) -> bool:
-    """True when the reason or the category says G League.
+    """True when the reason or the category says G League as a whole word.
 
     The two strings are joined and casefolded. ``G League``,
-    ``G-League``, and ``G League - Two-Way`` are true. The feature
-    counter uses this same check.
+    ``G-League``, and ``G League - Two-Way`` are true. ``BIG-League``
+    and ``BIG League`` are false. The feature counter uses this check.
     """
     text = f"{category or ''} {reason or ''}".casefold()
-    return "g league" in text or "g-league" in text
+    return _G_LEAGUE.search(text) is not None
 
 
 def report_name_keys(player_raw: str) -> tuple[NameKey, ...]:

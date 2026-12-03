@@ -492,6 +492,58 @@ async def test_rematch_is_idempotent_and_touches_two_columns(
     assert second.counts == first.counts
 
 
+@pytest.mark.asyncio
+async def test_a_near_name_does_not_replace_a_stored_exact_id(
+    db: asyncpg.Connection,
+) -> None:
+    """A stored exact id stays when the catalog only has a near name.
+
+    The near name would be ``fuzzy_team`` for a different id. That write
+    is refused and counted as ``kept``. An unresolved method may take
+    the different id. A second pass updates nothing.
+    """
+    from app.services.injury_report_match import _may_replace, rematch_injury_rows
+
+    assert _may_replace(88001, "exact_team_season", 77021) is False
+    assert _may_replace(88001, "unmatched", 77021) is True
+    await db.execute(
+        """
+        INSERT INTO nba_injury_report_rows (
+            league, report_at, game_date, game_time_et, matchup, team_name,
+            bdl_game_id, bdl_team_id, player_raw, bdl_player_id, match_method,
+            status, reason, not_yet_submitted, all_players_available
+        ) VALUES (
+            'nba', $1, '2024-01-15', '07:00 (ET)', 'BOS@NYK', 'Boston Celtics',
+            701, 2, 'Zzebrafi, Quinn', 88001, 'exact_team_season',
+            'Out', 'Rest', false, false
+        )
+        """,
+        datetime(2024, 1, 15, 22, 30, tzinfo=UTC),
+    )
+    near = _catalog(_player(77021, "Quin", "Zzebrafi", (2, 2023)))
+    before = await _rows(db)
+    report = await rematch_injury_rows(db, league="nba", catalog=near, dry_run=False)
+    assert report.updated == 0
+    assert report.kept[0].rows == 1
+    assert await _rows(db) == before
+    assert before[0]["bdl_player_id"] == 88001
+    assert before[0]["match_method"] == "exact_team_season"
+    second = await rematch_injury_rows(db, league="nba", catalog=near, dry_run=False)
+    assert second.updated == 0
+    assert await _rows(db) == before
+
+
+def test_g_league_is_a_whole_word() -> None:
+    """``BIG-League`` and ``BIG League`` are not G League."""
+    from app.services.injury_report_names import is_g_league
+
+    assert is_g_league("BIG-League", None) is False
+    assert is_g_league("BIG League", None) is False
+    assert is_g_league("GLeague", None) is False
+    assert is_g_league("G League", None) is True
+    assert is_g_league(None, "G-League") is True
+
+
 def test_kept_count_is_printed_on_the_season_line() -> None:
     """A refused downgrade is ``kept=N`` after the method counts."""
     from app.services.injury_report_match import RematchCount, format_rematch_counts

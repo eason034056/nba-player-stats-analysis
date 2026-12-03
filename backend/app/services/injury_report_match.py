@@ -114,8 +114,8 @@ RETURNING 1
 # QA rows keep this method. Re-ingest already leaves it alone.
 _HELD = "held"
 
-# A null id with one of these methods may be filled later. A stored
-# non-null id is still never replaced by null.
+# A different player id may replace a stored id only for these methods.
+# A non-null id is never replaced by null, whatever the method is.
 _REOPENABLE = frozenset(
     {UNMATCHED, UNMATCHED_G_LEAGUE, AMBIGUOUS, AMBIGUOUS_G_LEAGUE}
 )
@@ -342,15 +342,17 @@ def _may_replace(
 ) -> bool:
     """True when the new decision may be written on this row.
 
-    A non-null ``stored_id`` is never replaced by a null id. A null
-    stored id may be filled. An unresolved method may be replaced.
-    A new decision that names a player may replace a stored id.
+    A null ``stored_id`` is filled. The same id may change method. A
+    different non-null id is written only when ``stored_method`` is in
+    ``_REOPENABLE``. A non-null stored id is never replaced by null.
     """
-    if stored_id is not None and new_id is None:
-        return False
-    if stored_id is None or stored_method in _REOPENABLE or new_id is not None:
+    if stored_id is None:
         return True
-    return False
+    if new_id is None:
+        return False
+    if new_id == stored_id:
+        return True
+    return stored_method in _REOPENABLE
 
 
 async def rematch_injury_rows(
@@ -365,8 +367,9 @@ async def rematch_injury_rows(
     ``rematch_injury_rows`` reads every named injury row for ``league``.
     A row whose ``match_method`` is ``held`` is counted and not updated.
     Any other row is matched again. A stored non-null id is kept when
-    this pass would clear it, and that row is counted as ``kept``.
-    A null id, an unresolved method, or a new non-null id may be written.
+    this pass would clear it or replace it with a different player,
+    unless the stored method is unresolved. That row is counted as
+    ``kept``. A null id is filled. The same id may change method.
     ``dry_run`` true does not update and does not insert into ``players``.
     A second call updates nothing, because the stored values already
     equal the decisions that this pass is allowed to write.

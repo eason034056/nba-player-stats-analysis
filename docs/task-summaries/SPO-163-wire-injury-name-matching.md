@@ -15,7 +15,7 @@ Run from the repository root, the same way as `python -m backend.scripts.ingest_
 
 `python -m backend.scripts.rematch_injury_reports`
 
-That module path does not import when the working directory is `backend/`. It updates only `bdl_player_id` and `match_method` on `nba_injury_report_rows`. A matched id is upserted into `players` first because of the foreign key. A stored non-null id is kept when this pass would clear it, and the season line includes `kept=N`. `--dry-run` prints per-season counts and writes nothing, including no player upsert. A second run updates nothing. A row whose method is `held` is counted and left alone. This was not run against a real database. A database error while loading the catalog logs the error type and the fetched PDFs are still ingested.
+That module path does not import when the working directory is `backend/`. It updates only `bdl_player_id` and `match_method` on `nba_injury_report_rows`. A matched id is upserted into `players` first because of the foreign key. A stored non-null id is kept when this pass would clear it or replace it with a different player, unless the stored method is unresolved. The season line includes `kept=N`. `--dry-run` prints per-season counts and writes nothing, including no player upsert. A second run updates nothing. A row whose method is `held` is counted and left alone. This was not run against a real database. A database error while loading the catalog logs the error type and the fetched PDFs are still ingested.
 
 ## Changes
 
@@ -74,6 +74,6 @@ SPO-163 wires `catalog_from_database` into the injury backfill, `scripts/ingest_
 
 Six aliases map report nicknames onto the folded catalog name. A tie is `ambiguous` or `ambiguous_g_league` with a null id. No candidate stays `unmatched` or `unmatched_g_league`. `match_method` has no check constraint, so no migration was added after `007`.
 
-From the repository root, `python -m backend.scripts.rematch_injury_reports` fills existing rows. It writes only `bdl_player_id` and `match_method` on the injury table, keeps a stored id when the new answer would clear it, skips `held`, and `--dry-run` writes nothing. It was not run against a real database. A catalog query error does not drop PDFs that were already fetched. `ambiguous` counts with `unmatched` as an unresolved name. `G-League` and `G League` use one check.
+From the repository root, `python -m backend.scripts.rematch_injury_reports` fills existing rows. It writes only `bdl_player_id` and `match_method` on the injury table, keeps a stored id when the new answer would clear it or name a different player, unless the stored method is unresolved, skips `held`, and `--dry-run` writes nothing. It was not run against a real database. A catalog query error does not drop PDFs that were already fetched. `ambiguous` counts with `unmatched` as an unresolved name. `G-League` and `G League` use one check.
 
 A previous-hour retry when a T PDF returns 403 was skipped. It would change the T-only URL contract, the done marker, and the fetcher's pause accounting.
