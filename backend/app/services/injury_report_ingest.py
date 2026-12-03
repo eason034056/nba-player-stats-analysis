@@ -29,7 +29,7 @@ from typing import Literal
 
 import asyncpg
 
-from app.services.injury_report_match import match_report_rows
+from app.services.injury_report_match import catalog_from_database, match_report_rows
 from app.services.injury_report_names import PlayerCatalog
 from app.services.injury_report_parser import (
     InjuryRow,
@@ -352,8 +352,11 @@ async def ingest_fetch_results(report: RunReport) -> list[IngestOutcome]:
     The scheduler calls this after ``fetch_current_slot``, and only
     from the job that runs when ``INJURY_PDF_FETCH_ENABLED`` is true.
     A missing database pool returns without writing. Player names are
-    not logged. No player catalog is passed, so ``match_method`` stays
-    null.
+    not logged. One catalog is loaded for this call and passed to every
+    ``ingest_report``, so a new row gets ``bdl_player_id`` and
+    ``match_method``. A database error while loading the catalog is
+    logged as the error type and the PDFs are still ingested with
+    ``catalog=None``.
 
     Args:
         report: The fetch ``RunReport``. Objects that are not a
@@ -376,9 +379,19 @@ async def ingest_fetch_results(report: RunReport) -> list[IngestOutcome]:
         return []
     outcomes: list[IngestOutcome] = []
     async with db_service._pool.acquire() as conn:
+        try:
+            catalog = await catalog_from_database(conn, LEAGUE)
+        except asyncpg.PostgresError as exc:
+            logger.warning(
+                "injury report catalog unavailable (%s)",
+                type(exc).__name__,
+            )
+            catalog = None
         for item in stored:
             try:
-                outcome = await ingest_report(conn, item, dry_run=False)
+                outcome = await ingest_report(
+                    conn, item, dry_run=False, catalog=catalog
+                )
             except Exception as exc:
                 logger.warning("injury report ingest failed (%s)", type(exc).__name__)
                 continue

@@ -11,14 +11,15 @@ three hours before tip is WARNING.
 
 After a paused fetch the next wait is at least one second, doubles,
 and never shrinks. That branch does not request another URL and does
-not load the slate. ``unmatched_name_rate_alert`` does not compute a
-rate. The scheduler does not pass a player catalog.
+not load the slate. ``unmatched_name_rate_alert`` does not emit a rate.
+``ambiguous`` counts with ``unmatched`` as an unresolved non-G-League
+name. ``ingest_fetch_results`` loads one player catalog for that job.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -69,14 +70,37 @@ class PauseState:
     last_wait: float = 0.0
 
 
+# Non-G-League misses. ``ambiguous`` is unresolved the same way
+# ``unmatched`` is. The G League variants stay out of this rate.
+_UNRESOLVED_NAME_METHODS = frozenset({"unmatched", "ambiguous"})
+
+
+def unresolved_name_count(methods: Sequence[str | None]) -> int:
+    """How many methods are a non-G-League miss.
+
+    ``unresolved_name_count`` is the numerator for a future unmatched
+    rate. ``ambiguous`` counts with ``unmatched``. ``unmatched_g_league``
+    and ``ambiguous_g_league`` do not. A null method is not measured.
+
+    Args:
+        methods: Stored ``match_method`` values. G League rows are
+            omitted by the caller.
+
+    Returns:
+        The number of unresolved names.
+    """
+    return sum(method in _UNRESOLVED_NAME_METHODS for method in methods)
+
+
 def unmatched_name_rate_alert(*, match_method_populated: bool) -> None:
     """Hook for the unmatched non-G-League name rate.
 
     ``unmatched_name_rate_alert`` returns None and does not log.
     When ``match_method_populated`` is false, stored rows have no
     ``match_method`` and there is nothing to measure. When it is true
-    this still returns None: no player catalog is wired, and the
-    scheduler does not pass one to ``ingest_report``.
+    this still returns None. The rate is not emitted. When it is
+    computed, ``unresolved_name_count`` counts ``ambiguous`` with
+    ``unmatched``.
 
     Args:
         match_method_populated: True when rows already have a method.

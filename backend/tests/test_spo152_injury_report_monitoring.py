@@ -524,6 +524,22 @@ async def test_scheduler_block_waits_longer_on_the_next_tick(
     assert clock.sleeps == [1.0, 2.0]
 
 
+def test_ambiguous_counts_with_unmatched() -> None:
+    """A non-G-League tie is an unresolved name. A G League tie is not."""
+    from app.services.injury_report_monitor import unresolved_name_count
+
+    assert unresolved_name_count(
+        [
+            "unmatched",
+            "ambiguous",
+            "exact_team_season",
+            "unmatched_g_league",
+            "ambiguous_g_league",
+            None,
+        ]
+    ) == 2
+
+
 def test_unmatched_name_rate_alert_is_a_stub(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG, logger=MONITOR):
         assert unmatched_name_rate_alert(match_method_populated=False) is None
@@ -537,7 +553,10 @@ def test_unmatched_name_rate_alert_is_a_stub(caplog: pytest.LogCaptureFixture) -
     ingest = (ROOT / "backend/app/services/injury_report_ingest.py").read_text(
         encoding="utf-8"
     )
-    assert "ingest_report(conn, item, dry_run=False)" in ingest
+    fetch = ingest.split("async def ingest_fetch_results", 1)[1]
+    fetch = fetch.split("\nasync def ", 1)[0]
+    assert "catalog_from_database" in fetch
+    assert "catalog=catalog" in fetch
 
 
 @pytest.mark.asyncio

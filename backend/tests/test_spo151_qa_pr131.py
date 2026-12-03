@@ -264,7 +264,7 @@ async def test_all_players_available_does_not_delete_named_rows(
             ),
         ),
         # Id 7 is also on the team in 2020. Two players at step 1 must
-        # stay unmatched, even though step 5 would have picked id 7.
+        # stay without an id, even though step 5 would have picked id 7.
         (
             "exact team then a later season",
             "Doe, Alex",
@@ -276,7 +276,7 @@ async def test_all_players_available_does_not_delete_named_rows(
     ],
 )
 def test_two_candidates_at_one_step_stay_unmatched(label: str, raw: str, players: tuple) -> None:
-    """A step with two players is a miss. The first id in the catalog is not used."""
+    """A step with two players is ambiguous. The first id in the catalog is not used."""
     decision = match_report_name(
         raw,
         team_id=BOS,
@@ -285,7 +285,7 @@ def test_two_candidates_at_one_step_stay_unmatched(label: str, raw: str, players
         g_league=False,
     )
     assert decision.bdl_player_id is None, label
-    assert decision.match_method == "unmatched", label
+    assert decision.match_method == "ambiguous", label
     assert decision.on_review_list is True, label
 
 

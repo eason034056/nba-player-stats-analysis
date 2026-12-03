@@ -72,6 +72,7 @@ from app.ml.load import (
     ProjectedStarterRow,
     StatRecord,
 )
+from app.services.injury_report_names import is_g_league
 from app.services.injury_status import DOUBTFUL, OUT, QUESTIONABLE
 
 NBA = "nba"
@@ -1162,14 +1163,15 @@ def _rot_counts(statuses: Sequence[tuple[int, str]], player_id: int) -> tuple[in
 
 
 def _is_g_league(row: OfficialReportRow) -> bool:
-    text = " ".join(part for part in (row.category, row.reason) if part).casefold()
-    return "g league" in text or "g-league" in text
+    """Same G League check as the injury-report matcher, including ``G-League``."""
+    return is_g_league(row.reason, row.category)
 
 
 def _unmatched_listed(rows: Sequence[OfficialReportRow]) -> int:
     """Non-G-League player lines on this team that have no ``bdl_player_id``.
 
     A G League line with no id is ignored. A matched id is not unmatched.
+    A tie stored as ``ambiguous`` has a null id, so it counts with a miss.
     Team markers are not player lines.
     """
     count = 0
