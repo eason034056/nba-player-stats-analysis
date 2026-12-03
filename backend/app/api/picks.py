@@ -14,10 +14,11 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.middleware.rate_limit import limiter
 from app.services.daily_analysis import MIN_SAMPLE_GAMES, daily_analysis_service
+from app.services.model_eligibility import NO_RECORDED_EDGE
 from app.services.slate_date import nba_slate_date
 from app.settings import settings
 
@@ -28,6 +29,9 @@ from app.settings import settings
 
 class BotPick(BaseModel):
     """Single AI pick formatted for Discord bot consumption."""
+
+    model_config = ConfigDict(protected_namespaces=())
+
     game: str = Field(..., description="Matchup string, e.g. 'Lakers @ Warriors'")
     player: str = Field(..., description="Player name")
     team: str = Field(default="", description="Player team code")
@@ -39,6 +43,13 @@ class BotPick(BaseModel):
     reasoning: str = Field(..., description="Short reasoning summary")
     projected_value: Optional[float] = Field(default=None, description="AI-projected stat value")
     edge: Optional[float] = Field(default=None, description="Edge vs line (projected - line)")
+    model_gate: str = Field(
+        default=NO_RECORDED_EDGE,
+        description=(
+            "Why a model number is or is not on this pick. "
+            "Copied from the daily pick after the eligibility gate."
+        ),
+    )
     sample_size: int = Field(..., description="Number of historical games used")
     commence_time: str = Field(..., description="Game start time (ISO 8601)")
     p_over: Optional[float] = Field(
@@ -224,6 +235,7 @@ async def get_picks_today(
                 reasoning=_build_reasoning(p),
                 projected_value=p.projected_value,
                 edge=p.edge,
+                model_gate=p.model_gate,
                 sample_size=p.n_games,
                 commence_time=p.commence_time,
                 p_over=p.p_over,

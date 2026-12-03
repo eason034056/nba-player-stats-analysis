@@ -46,6 +46,7 @@ from app.services.prob import (
 )
 from app.services.cache import cache_service
 from app.services.defense_ranks import defense_fields
+from app.services.model_eligibility import gate_model_projection, is_model_eligible
 from app.models.schemas import (
     AnalysisStats,
     DailyPick,
@@ -194,6 +195,35 @@ def market_key_for_metric(metric: str | None) -> str | None:
     if not isinstance(metric, str) or not metric:
         return None
     return _METRIC_TO_MARKET_KEY.get(metric)
+
+
+def _model_numbers(
+    projections: Optional[Dict[str, Any]],
+    player_name: str,
+    metric_key: str,
+) -> tuple[Any, Any]:
+    """Return the raw metric number and minutes from a projection map.
+
+    The map is the leftover ``projections`` argument on one event.
+    A missing player, or a row that is not a dict, yields ``(None, None)``.
+    This function does not decide whether the number may be shown.
+    ``gate_model_projection`` does that.
+
+    Args:
+        projections: Player name to a dict of metric keys, or None.
+        player_name: Name on the prop.
+        metric_key: CSV metric key, for example ``points``.
+
+    Returns:
+        ``(metric number, minutes)``. Either item may be None or a
+        non-numeric value. The gate drops those.
+    """
+    if not isinstance(projections, dict):
+        return None, None
+    row = projections.get(player_name)
+    if not isinstance(row, dict):
+        return None, None
+    return row.get(metric_key), row.get("minutes")
 
 
 # High probability threshold
@@ -1139,17 +1169,21 @@ class DailyAnalysisService:
         Analyze a single event
 
         For all players in the event, analyze probabilities for the
-        supported metrics. There is no projection input. ``projected_value``,
-        ``edge``, and ``projected_minutes`` stay null. NBA defense ranks
-        come from the game log.
+        supported metrics. A ``projections`` map may carry a model number
+        per metric. ``gate_model_projection`` copies that number onto the
+        pick only when the eligibility record says the market beat the
+        line. The checked-in record marks every market ineligible, so the
+        number, the edge, and the minutes stay null. The betting line is
+        not used as a projection. NBA defense ranks come from the game log.
 
         Args:
             event_id: Event ID
             home_team: Home team
             away_team: Away team
             commence_time: Event start time
-            projections: Ignored. Older callers passed a projection map.
-                The betting line is not used in its place.
+            projections: Optional player map. Metric keys and ``minutes``
+                go through the eligibility gate. Team, injury, and rank
+                keys on that map are not copied.
             league: ``nba``. Selects the NBA CSV history service.
 
         Returns:
@@ -1158,8 +1192,6 @@ class DailyAnalysisService:
         picks: List[DailyPick] = []
         all_players: set = set()
         total_props = 0
-        # Older callers still pass this keyword. It is not a projection source.
-        _ = projections
 
         # Read through `self.csv_service` so tests that monkey-patch the
         # instance attribute (`service.csv_service = MagicMock()`) keep
@@ -1260,9 +1292,10 @@ class DailyAnalysisService:
                             if isinstance(raw_position, str) and raw_position.strip():
                                 position = raw_position.strip()
 
-                    # No projection source. The line is not a stand-in.
-                    # lineup_confirmed stays null until projected lineups.
-                    # NBA injury_status comes from the cached snapshot.
+                    # A model number reaches the pick only through the gate.
+                    # The line is not a stand-in. lineup_confirmed stays
+                    # null until projected lineups. NBA injury_status comes
+                    # from the cached snapshot.
                     # injury_status_raw is that same row's raw_status,
                     # copied with no case change and no trimming. The
                     # signal builder still receives only injury_status.
@@ -1271,10 +1304,20 @@ class DailyAnalysisService:
                     # bdl_player_id, so the match is the full name with
                     # the suffix kept. A missing or ambiguous name stays
                     # null on both fields.
-                    has_projection = False
-                    projected_value = None
-                    projected_minutes = None
-                    edge = None
+                    raw_value, raw_minutes = _model_numbers(
+                        projections, player_name, metric_key
+                    )
+                    gated = gate_model_projection(
+                        league,
+                        market_key,
+                        projected_value=raw_value,
+                        projected_minutes=raw_minutes,
+                        line=mode_threshold,
+                    )
+                    has_projection = gated.has_projection
+                    projected_value = gated.projected_value
+                    projected_minutes = gated.projected_minutes
+                    edge = gated.edge
                     injury_status = None
                     injury_status_raw = None
                     lineup_confirmed = None
@@ -1311,6 +1354,7 @@ class DailyAnalysisService:
                         projected_value=projected_value,
                         projected_minutes=projected_minutes,
                         edge=edge,
+                        model_gate=gated.model_gate,
                         position=position,
                         opponent_rank=rank_fields["opponent_rank"],
                         opponent_position_rank=rank_fields["opponent_position_rank"],
@@ -1651,6 +1695,7 @@ def best_top_reads(
             "side": side,
             "line": line,
             "probability": probability,
+            "model_gate": is_model_eligible("nba", market).reason,
         }
 
     return {
@@ -1660,6 +1705,7 @@ def best_top_reads(
             side=row["side"],
             line=row["line"],
             probability=row["probability"],
+            model_gate=row["model_gate"],
         )
         for event_id, row in best.items()
     }

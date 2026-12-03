@@ -616,7 +616,15 @@ class TestResponseSchema:
         by_id = {event["event_id"]: event for event in body["events"]}
         assert hawks in by_id
         top = by_id[hawks]["top_read"]
-        assert set(top) == {"player", "market", "side", "line", "probability"}
+        assert set(top) == {
+            "player",
+            "market",
+            "side",
+            "line",
+            "probability",
+            "model_gate",
+        }
+        assert top["model_gate"] == "ineligible: no recorded edge vs line"
         assert top["player"] == "Stronger"
         assert isinstance(top["player"], str)
         assert top["market"] == "player_points"

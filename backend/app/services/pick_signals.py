@@ -541,6 +541,9 @@ def build_nba_signals(
         last10_values: Exactly 10 non-DNP values, or None when 10 are not available.
         history_rate: Published side rate (``DailyPick.probability``).
         projected_value: Model projection for this metric. None when no model has written one.
+            Serving paths must pass a value already returned by
+            ``gate_model_projection``. This function does not read the
+            eligibility record.
         opponent_rank: Overall defense rank. Used only when the position rank is missing.
         opponent_position_rank: Defense rank versus the player's position. Preferred.
         injury_status: Out forces the combined probability to None.
