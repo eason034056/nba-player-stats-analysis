@@ -350,7 +350,12 @@ def test_leak2_env_names_outside_the_suffix_list() -> None:
 
 
 def test_leak2_redact_mangles_counters_clocks_and_mailto() -> None:
-    """``pass=3``, ``12:30@``, and ``mailto:`` are not passwords and must stay as written."""
+    """``pass=3``, ``12:30@``, and ``mailto:`` are not passwords and must stay as written.
+
+    ``Alice:bob@example.com`` is masked. It has the same shape as a letter
+    password on a dotted host. A plain ``alice@example.com`` has no colon
+    and is not in this list.
+    """
     samples = [
         ("pass=3", "pass=3"),
         ("pwd=3", "pwd=3"),
@@ -363,11 +368,13 @@ def test_leak2_redact_mangles_counters_clocks_and_mailto() -> None:
         ("clock-bare", "12:30@venue"),
         ("iso-at", "T12:30:00@UTC"),
         ("player-jersey", "player:23@team"),
-        ("colon-email", "Alice:bob@example.com"),
         ("mailto", "mailto:user@example.com"),
         ("query-pass", "postgresql://user@host/db?pass=3&sslmode=require"),
     ]
     assert _changed(samples) == []
+    colon_email = redact_secrets("Alice:bob@example.com")
+    assert colon_email == "Alice:***@example.com"
+    assert "bob" not in colon_email
     clock_path = "/tmp/12:30@venue/out.json"
     counter_path = "/tmp/pass=3/out.json"
     assert str(redacted_output_path(clock_path)) == clock_path

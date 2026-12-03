@@ -37,7 +37,7 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +89,7 @@ from app.ml.train_baseline import (
     _predict_regression,
     _take_columns,
     REGRESSOR_PARAMS,
+    _redact_provenance,
     fit_baseline,
     load_dataset,
     write_metrics,
@@ -308,6 +309,18 @@ def arm_specs() -> tuple[Arm, ...]:
 def as_date(value: object) -> date:
     """Return the calendar day of one game-date cell.
 
+    A ``datetime`` that carries a timezone is converted to UTC first, and
+    that UTC calendar day is returned. ``2026-01-16 03:00 UTC`` is 16
+    January, even when that instant is still 15 January in New York. A
+    naive ``datetime`` keeps the day written on it. A ``date``, or a
+    string whose first ten characters are ``YYYY-MM-DD``, also keeps that
+    written day. ``build_dataset`` stores ``games.date`` that way, not as
+    a tip timestamp.
+
+    Do not pass ``datetime_utc``. A tip at 19:00 in New York is 00:00 UTC
+    the next day, so this function would move that game onto the next
+    calendar day. Every call in this module reads the ``date`` column.
+
     Raises:
         RetrainError: the cell is missing or not a date.
     """
@@ -319,6 +332,8 @@ def as_date(value: object) -> date:
     except TypeError:
         pass
     if isinstance(value, datetime):
+        if value.tzinfo is not None and value.tzinfo.utcoffset(value) is not None:
+            return value.astimezone(timezone.utc).date()
         return value.date()
     if isinstance(value, date):
         return value
@@ -1869,7 +1884,7 @@ def main(argv: list[str] | None = None) -> int:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(render_report(payload), encoding="utf-8")
     except (RetrainError, AblationError, BaselineError, OpenerAblationError, OSError, ValueError, json.JSONDecodeError) as exc:
-        print(redact_secrets(str(exc)), file=sys.stderr)
+        print(_redact_provenance(str(exc)), file=sys.stderr)
         return 1
     except KeyError as exc:
         name = exc.args[0] if exc.args else "unknown"
