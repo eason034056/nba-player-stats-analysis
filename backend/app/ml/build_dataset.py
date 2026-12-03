@@ -33,7 +33,14 @@ and share columns are filled. The default column list does not change.
 an opening game-odds row counts only when ``snapshot_at <= T``. On also
 keeps an opening row stamped exactly at tip when ``games.date`` is strictly
 before ``--placeholder-era-before`` (default ``2026-01-01``, unconfirmed).
-Prop odds are never features. The Parquet columns do not change.
+That flag never admits a prop row.
+
+``--include-prop-lines`` defaults off. Off leaves the Parquet columns
+unchanged and does not query ``player_prop_snapshots``. On adds one column
+per catalog market, ``prop_line_<market>``. A snapshot counts when
+``snapshot_at <= T``, the same comparison game odds use. Exactly T is in.
+A snapshot after T is out. ``--exclude-props-at-T`` defaults off and drops
+only the equal instant. The placeholder flag does not apply to those columns.
 
 This command does not write ``predictions`` and does not create a feature
 table. It is not imported by the API.
@@ -122,6 +129,11 @@ from app.ml.placeholder_openers import (
     DEFAULT_PLACEHOLDER_ERA_BEFORE,
     placeholder_metadata,
 )
+from app.ml.prop_lines import (
+    PropSnapshot,
+    prop_line_column_names,
+    prop_line_feature_values,
+)
 from app.ml.sources import absence_source_names, feature_source_names
 
 logger = logging.getLogger(__name__)
@@ -167,7 +179,25 @@ INT_COLUMNS = (
 ) + ODDS_COUNT_COLUMNS + OFFICIAL_COUNT_COLUMNS + label_column_names()
 FLOAT_COLUMNS = form_column_names() + ODDS_VALUE_COLUMNS + ABSENCE_FEATURE_COLUMNS
 NULLABLE_BOOL_COLUMNS = ("is_home", "is_back_to_back", "is_starter")
-_OUTPUT_SET = frozenset(OUTPUT_COLUMNS)
+PROP_LINE_RULE = (
+    "Off: prop lines are not columns and player_prop_snapshots is not read. "
+    "On: one column per catalog market, the median book line whose snapshot_at "
+    "is <= T, the same comparison as game odds. Exactly T is in. "
+    "A snapshot after T is out. --exclude-props-at-T drops the equal instant. "
+    "The placeholder-opener flag does not admit prop rows."
+)
+
+
+def output_columns(include_prop_lines: bool = False) -> tuple[str, ...]:
+    """Return the Parquet columns for this export.
+
+    The default is :data:`OUTPUT_COLUMNS`. ``include_prop_lines`` appends
+    ``prop_line_<market>`` after the labels. It does not reorder the
+    default columns.
+    """
+    if not include_prop_lines:
+        return OUTPUT_COLUMNS
+    return OUTPUT_COLUMNS + prop_line_column_names()
 
 
 class DatasetError(ValueError):
@@ -284,6 +314,26 @@ def build_parser() -> argparse.ArgumentParser:
             "Omitted means 2026-01-01, which is not measured in "
             "docs/decisions/SPO-138/data-model.md or the SPO-138k task summary. "
             "Confirm that date on real data."
+        ),
+    )
+    parser.add_argument(
+        "--include-prop-lines",
+        action="store_true",
+        help=(
+            "Add prop_line_<market> columns. Default: off, and the column list "
+            "does not change. A snapshot counts when snapshot_at <= T, the same "
+            "rule as game odds. Exactly T is in. A later snapshot is out. "
+            "--admit-placeholder-openers does not admit prop rows."
+        ),
+    )
+    parser.add_argument(
+        "--exclude-props-at-T",
+        action="store_true",
+        dest="exclude_props_at_t",
+        help=(
+            "With --include-prop-lines, drop a prop snapshot stamped exactly "
+            "at T. Default: off, so exactly T stays in. A snapshot after T "
+            "is out either way. This does not admit tip-stamped props."
         ),
     )
     return parser
@@ -667,6 +717,9 @@ def assemble_dataset(
     admit_placeholder_openers: bool = False,
     placeholder_era_before: date | None = None,
     placeholder_era_source: str = "documented_default",
+    include_prop_lines: bool = False,
+    prop_snapshots: Sequence[PropSnapshot] = (),
+    exclude_props_at_t: bool = False,
 ) -> Dataset:
     """Build dataset rows from already loaded records.
 
@@ -716,6 +769,14 @@ def assemble_dataset(
             that default as unconfirmed.
         placeholder_era_source: ``documented_default``, ``cli``, or ``caller``.
             Stored in metadata. It does not change which rows match.
+        include_prop_lines: Default false. False does not read
+            ``prop_snapshots`` and does not add columns. True adds
+            ``prop_line_<market>`` from snapshots at or before T.
+            ``admit_placeholder_openers`` is not applied to those snapshots.
+        prop_snapshots: Prop rows. Ignored when ``include_prop_lines`` is
+            false, including when the list is non-empty.
+        exclude_props_at_t: Default false. True drops snapshots whose
+            instant equals T. Requires ``include_prop_lines``.
 
     Returns:
         Kept rows and the metadata dict.
@@ -728,6 +789,11 @@ def assemble_dataset(
         raise DatasetError("injury coverage must be unknown or covered")
     if placeholder_era_source not in ("documented_default", "cli", "caller"):
         raise DatasetError("placeholder era source must be documented_default, cli, or caller")
+    if exclude_props_at_t and not include_prop_lines:
+        raise DatasetError(
+            "exclude_props_at_t requires include_prop_lines. "
+            "The default export does not read prop snapshots."
+        )
     era_before = (
         DEFAULT_PLACEHOLDER_ERA_BEFORE
         if placeholder_era_before is None
@@ -737,6 +803,9 @@ def assemble_dataset(
     by_player = _group_stats(stats, league)
     by_label = _index_actuals(actuals, league)
     by_odds = _group_odds(odds, league)
+    by_prop = _group_props(prop_snapshots) if include_prop_lines else {}
+    active_columns = output_columns(include_prop_lines)
+    active_set = set(active_columns)
     reader = _AbsenceReader(
         stats,
         injuries,
@@ -792,8 +861,19 @@ def assemble_dataset(
             if labels is None:
                 continue
             row.update(labels)
-            extra = [name for name in row if name not in _OUTPUT_SET]
-            missing = [name for name in OUTPUT_COLUMNS if name not in row]
+            if include_prop_lines:
+                row.update(
+                    prop_line_feature_values(
+                        by_prop.get((target.league, target.bdl_game_id, target.bdl_player_id), ()),
+                        league=target.league,
+                        bdl_game_id=target.bdl_game_id,
+                        bdl_player_id=target.bdl_player_id,
+                        as_of=instant.as_of,
+                        exclude_exact_t=exclude_props_at_t,
+                    )
+                )
+            extra = [name for name in row if name not in active_set]
+            missing = [name for name in active_columns if name not in row]
             if extra or missing:
                 raise DatasetError(f"row columns missing={missing} extra={extra}")
             kept.append(row)
@@ -866,8 +946,32 @@ def assemble_dataset(
             era_before=era_before,
             era_source=placeholder_era_source,
         ),
+        "include_prop_lines": include_prop_lines,
+        "exclude_props_at_t": exclude_props_at_t,
+        "prop_line_features": list(prop_line_column_names()) if include_prop_lines else [],
+        "prop_line_rule": PROP_LINE_RULE,
+        "prop_line_non_null_rows": _prop_line_non_null_rows(kept) if include_prop_lines else 0,
     }
     return Dataset(rows=kept, metadata=metadata)
+
+
+def _group_props(
+    snapshots: Sequence[PropSnapshot],
+) -> dict[tuple[str, int, int], list[PropSnapshot]]:
+    grouped: dict[tuple[str, int, int], list[PropSnapshot]] = {}
+    for row in snapshots:
+        key = (row.league, row.bdl_game_id, row.bdl_player_id)
+        grouped.setdefault(key, []).append(row)
+    return grouped
+
+
+def _prop_line_non_null_rows(rows: Sequence[Mapping[str, object]]) -> int:
+    names = prop_line_column_names()
+    count = 0
+    for row in rows:
+        if any(row.get(name) is not None for name in names):
+            count += 1
+    return count
 
 
 def frame_from_rows(rows: Sequence[Mapping[str, object]]) -> object:
@@ -879,10 +983,13 @@ def frame_from_rows(rows: Sequence[Mapping[str, object]]) -> object:
     """
     import pandas as pd
 
-    frame = pd.DataFrame(list(rows), columns=list(OUTPUT_COLUMNS))
+    include_prop_lines = bool(rows) and prop_line_column_names()[0] in rows[0]
+    columns = output_columns(include_prop_lines)
+    frame = pd.DataFrame(list(rows), columns=list(columns))
     for name in INT_COLUMNS:
         frame[name] = pd.to_numeric(frame[name], errors="coerce").astype("Int64")
-    for name in FLOAT_COLUMNS:
+    float_columns = FLOAT_COLUMNS + (prop_line_column_names() if include_prop_lines else ())
+    for name in float_columns:
         frame[name] = pd.to_numeric(frame[name], errors="coerce").astype("Float64")
     for name in NULLABLE_BOOL_COLUMNS:
         frame[name] = frame[name].astype("boolean")
@@ -924,13 +1031,20 @@ async def export_dataset(
     admit_placeholder_openers: bool = False,
     placeholder_era_before: date | None = None,
     placeholder_era_source: str = "documented_default",
+    include_prop_lines: bool = False,
+    exclude_props_at_t: bool = False,
 ) -> dict[str, object]:
     """Load one window and write Parquet plus metadata.
 
     The connection is read-only and is closed before the files are written.
     ``absence_source`` defaults to ``reported``. ``actual`` is the box-score
     stand-in export. It does not change the output column names.
+    ``include_prop_lines`` defaults to false and does not query prop snapshots.
+    ``exclude_props_at_t`` defaults to false and only applies when prop lines
+    are included.
     """
+    from app.ml.prop_lines import load_prop_line_snapshots
+
     dsn = dsn_from_env(dsn_env)
     conn = await connect_readonly(dsn)
     try:
@@ -940,6 +1054,16 @@ async def export_dataset(
         actuals = await load_labels(
             conn, league=league, seasons=output_span(season_start, season_end)
         )
+        prop_snapshots: tuple[PropSnapshot, ...] = ()
+        if include_prop_lines:
+            prop_snapshots = tuple(
+                await load_prop_line_snapshots(
+                    conn,
+                    league=league,
+                    seasons=loaded_seasons,
+                    include_prop_lines=True,
+                )
+            )
         coverage, relation_note = await injury_coverage_status(conn)
         injuries = await load_injuries(conn, league=league)
         lineups = await load_lineups(conn, league=league, seasons=loaded_seasons)
@@ -970,6 +1094,9 @@ async def export_dataset(
         admit_placeholder_openers=admit_placeholder_openers,
         placeholder_era_before=placeholder_era_before,
         placeholder_era_source=placeholder_era_source,
+        include_prop_lines=include_prop_lines,
+        prop_snapshots=prop_snapshots,
+        exclude_props_at_t=exclude_props_at_t,
     )
     write_outputs(dataset, out)
     logger.info("wrote %s rows", dataset.metadata["row_count"])
@@ -995,6 +1122,8 @@ def main(argv: list[str] | None = None) -> int:
                 placeholder_era_source=(
                     "documented_default" if args.placeholder_era_before is None else "cli"
                 ),
+                include_prop_lines=args.include_prop_lines,
+                exclude_props_at_t=args.exclude_props_at_t,
             )
         )
     except (LoadError, DatasetError, OSError, ValueError) as exc:
