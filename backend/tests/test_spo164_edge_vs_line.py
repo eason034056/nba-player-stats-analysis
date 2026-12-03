@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -716,3 +717,20 @@ def test_empty_held_out_does_not_mark_a_grid_edge() -> None:
     assert detail["hit_grid_edge"] is False
     assert detail["used_fallback"] is True
     assert detail["selection_dates"] == []
+
+
+def test_real_results_replace_the_pending_section() -> None:
+    """The real section names the private copy and keeps every market ineligible."""
+    text = (Path(__file__).resolve().parents[2] / "docs" / "decisions" / "SPO-164" / "results.md").read_text()
+    assert "No real-database number is in this file." not in text
+    assert "private read-only copy of the history database" in text
+    assert "**No market is eligible.**" in text
+    assert "lined rows excluded (median line not posted)" in text
+    assert "would-be picks excluded" in text
+    assert "7 to 43 dates per fold" in text
+    assert "0 of 39,524 rows have a non-zero who-is-out value" in text
+    assert "49 of 63 market-folds" in text
+    assert "median taken-side price is -165" in text
+    assert "0 cells differed on re-export" in text
+    assert "| points | 250 | 37 |" in text
+    assert "| points | 250 | 37 | 52.0% [46.2%, 59.5%] | -3.6% [-14.3%, 10.3%] | 387 | 24 |" in text

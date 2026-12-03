@@ -18,9 +18,52 @@ Walk-forward scores two weeks: `2026-02-03` through `2026-02-09` (train max `202
 
 The SPO-162 real-opener subset (reported only) has 30 picks on 3 dates for the lined sum markets, the same hit rate and ROI, and the same correlation. It does not set `eligible`.
 
-## PENDING — real database
+## Real database
 
-No real-database number is in this file. Do not point the export at `127.0.0.1:5434`. Put the connection string in `ML_DATABASE_URL` and do not print it. Do not commit the Parquet file. Do not add seasons before 2024 to this study. That dataset belongs to SPO-168.
+This run used a private read-only copy of the history database. The Parquet file is not in the repository. Seasons in the export are 2023 through 2025. The study itself uses regular-season 2024 and 2025 pregame rows only. This study does not add a season before 2024. Cutoff 2026-01-15. Real-opener window 2026-01-27 through 2026-03-22. Bootstrap 2000 draws, seed 164, clustered by game date. `code_version` is `95516d0`. `ran_against_database` is true.
+
+The dataset was re-exported at this commit so each market has a `prop_book_quotes_<market>` column when prices are on. Those columns are denied as model inputs. The model is fit on box-score and injury features only. The line is used only to form edge = prediction − line at selection and scoring.
+
+A market is eligible only when, on the weekly walk-forward pool, the date-clustered hit-rate 95% CI low is above 52.4%, the ROI CI low is above 0, picks are at least 200, and dates are at least 30. Walk-forward ran by default: 7 test weeks, 2026-02-03 through 2026-03-22, 42 game dates. The week of 2026-01-27 through 2026-02-02 is training history only. The margin is 0, 0.5, or 1 times that market's training residual SD, chosen only on real-opener-window training dates (7 to 43 dates per fold), never on a test date. A pick is priced only from books that posted the exact bet line, using the median implied probability with the book's vig kept in. A line no book posted is not a pick.
+
+Rows whose median line no book posted are excluded, so pick counts and ROI describe a selected subset. This drops 32% of points_rebounds rows, 30% of points_assists, 21% of rebounds_assists and 7.8% of points. The median of two books that disagree is often a whole number no book offered. `lined rows excluded (median line not posted)` counts those rows. `would-be picks excluded` counts the picks those dropped rows would have been. MAE for the model, the line, and the last-10 mean is computed on the same lined rows that remain.
+
+**No market is eligible.**
+
+| market | picks | dates | hit rate [95% CI] | ROI [95% CI] | lined rows excluded (median line not posted) | would-be picks excluded | MAE model / line / last-10 | eligible |
+|---|---:|---:|---|---|---:|---:|---|---|
+| points | 250 | 37 | 52.0% [46.2%, 59.5%] | -3.6% [-14.3%, 10.3%] | 387 | 24 | 5.05 / 4.81 / 5.08 | no |
+| rebounds | 944 | 35 | 49.9% [46.8%, 52.8%] | -8.4% [-14.6%, -2.6%] | 244 | 40 | 2.06 / 1.98 / 2.08 | no |
+| assists | 2849 | 41 | 52.5% [50.6%, 54.5%] | -5.6% [-9.2%, -1.9%] | 211 | 111 | 1.64 / 1.59 / 1.65 | no |
+| points_rebounds | 58 | 28 | 62.1% [50.0%, 75.0%] | 16.2% [-7.4%, 40.3%] | 1451 | 28 | 5.94 / 5.59 / 5.98 | no |
+| points_assists | 622 | 39 | 48.9% [44.7%, 52.4%] | -8.8% [-16.7%, -2.3%] | 1114 | 314 | 5.74 / 5.41 / 5.80 | no |
+| rebounds_assists | 825 | 37 | 52.8% [50.3%, 55.7%] | -2.2% [-7.2%, 3.1%] | 781 | 113 | 2.92 / 2.81 / 2.97 | no |
+| points_rebounds_assists | 147 | 35 | 49.7% [43.2%, 59.1%] | -8.4% [-20.4%, 9.0%] | 832 | 31 | 6.49 / 6.08 / 6.54 | no |
+| threes | 252 | 32 | 60.7% [56.1%, 66.9%] | -2.2% [-10.0%, 7.5%] | 83 | 1 | 1.13 / 1.14 / 1.13 | no |
+| steals | 745 | 33 | 55.3% [51.8%, 58.6%] | -15.7% [-21.2%, -10.5%] | 84 | 6 | 0.80 / 0.83 / 0.82 | no |
+| blocks | 0 | 0 | n/a | n/a | 0 | 0 | n/a | no |
+
+Per-fold chosen margins (0 / 0.5 / 1 × training residual SD; E = grid edge):
+
+| fold | test week | train max | points | rebounds | assists | points_rebounds | points_assists | rebounds_assists | points_rebounds_assists | threes | steals | blocks |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2026-02-03..2026-02-09 | 2026-02-02 | 2.829 (0.50σ) | 2.351 (1.00σ)E | 0.000 (0.00σ)E | 6.788 (1.00σ)E | 6.215 (1.00σ)E | 0.000 (0.00σ)E | 7.378 (1.00σ)E | 1.168 (1.00σ)E | 0.869 (1.00σ)E | 0.000 (0.00σ)E |
+| 2 | 2026-02-10..2026-02-16 | 2026-02-09 | 2.834 (0.50σ) | 0.000 (0.00σ)E | 0.000 (0.00σ)E | 6.796 (1.00σ)E | 3.110 (0.50σ) | 0.000 (0.00σ)E | 3.689 (0.50σ) | 0.584 (0.50σ) | 0.435 (0.50σ) | 0.000 (0.00σ)E |
+| 3 | 2026-02-17..2026-02-23 | 2026-02-12 | 5.662 (1.00σ)E | 0.000 (0.00σ)E | 0.000 (0.00σ)E | 6.786 (1.00σ)E | 3.106 (0.50σ) | 3.211 (1.00σ)E | 7.369 (1.00σ)E | 1.169 (1.00σ)E | 0.872 (1.00σ)E | 0.000 (0.00σ)E |
+| 4 | 2026-02-24..2026-03-02 | 2026-02-23 | 5.677 (1.00σ)E | 2.363 (1.00σ)E | 0.000 (0.00σ)E | 6.803 (1.00σ)E | 3.116 (0.50σ) | 1.608 (0.50σ) | 7.390 (1.00σ)E | 0.585 (0.50σ) | 0.437 (0.50σ) | 0.000 (0.00σ)E |
+| 5 | 2026-03-03..2026-03-09 | 2026-03-02 | 5.690 (1.00σ)E | 2.364 (1.00σ)E | 0.000 (0.00σ)E | 6.812 (1.00σ)E | 3.120 (0.50σ) | 3.217 (1.00σ)E | 7.401 (1.00σ)E | 1.174 (1.00σ)E | 0.438 (0.50σ) | 0.000 (0.00σ)E |
+| 6 | 2026-03-10..2026-03-16 | 2026-03-09 | 5.690 (1.00σ)E | 2.367 (1.00σ)E | 1.695 (1.00σ)E | 6.822 (1.00σ)E | 6.239 (1.00σ)E | 3.222 (1.00σ)E | 7.398 (1.00σ)E | 1.174 (1.00σ)E | 0.875 (1.00σ)E | 0.000 (0.00σ)E |
+| 7 | 2026-03-17..2026-03-22 | 2026-03-16 | 5.685 (1.00σ)E | 2.367 (1.00σ)E | 1.702 (1.00σ)E | 6.827 (1.00σ)E | 0.000 (0.00σ)E | 3.227 (1.00σ)E | 7.391 (1.00σ)E | 1.178 (1.00σ)E | 0.438 (0.50σ) | 0.000 (0.00σ)E |
+
+49 of 63 market-folds chose a margin at the edge of the 0 / 0.5 / 1 sigma grid, and the held-out samples are small (median 80 picks). The result is that an edge was not demonstrated. It was not disproved. Changing the grid is out of scope for this PR.
+
+39,419 of 39,524 training rows have a non-null injury value, but 0 of 39,524 rows have a non-zero who-is-out value; only unmatched_listed_n varies. No injury effect is claimed. Injury rows still do not have player ids.
+
+Threes are expensive favorites, not cheap overs. The walk-forward pool is 252 picks, hit rate 60.7% [56.1%, 66.9%], ROI -2.2% [-10.0%, 7.5%]. The median taken-side price is -165, and the break-even hit rate at that price is 62.3%. Overs hit 57.5% (ROI -7.4%). Unders hit 66.3% on 92 picks (ROI +6.9% [-6.2%, +19.0%], not significant). The hit-rate interval clears 52.4%, and the ROI interval does not, so threes stay ineligible.
+
+These numbers were reproduced independently: 0 cells differed on re-export, and all 10 markets and 63 fold margins match. No eligibility decision flips across 10 other seeds.
+
+Versus the earlier real run at b612f16, eligibility is unchanged. Pick counts move with the new per-market scaled margin (combo markets shrink; assists grows because several folds choose margin 0). Lined rows whose median line was not posted are new in this run and are largest on the combo markets.
 
 From `backend/`:
 
@@ -49,4 +92,4 @@ DATABASE_URL="" python -m app.ml.edge_vs_line \
   --eligibility-out <local-spo164-eligibility.json>
 ```
 
-That run passes `--from-database`. `--synthetic` is only for the fixture run. The candidate file is not `data/model_eligibility.json`.
+That run passes `--from-database`. `--synthetic` is only for the fixture run. The candidate file is not `data/model_eligibility.json`. Do not commit the Parquet file. Do not print the database setting.
