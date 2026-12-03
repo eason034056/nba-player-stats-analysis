@@ -30,7 +30,11 @@ from app.services.model_eligibility import (
     is_model_eligible,
     resolve_record_path,
 )
-from tests.fixtures.odds_api import derive_line_board
+from tests.fixtures.odds_api import (
+    RECORDED_PLAYER_POINTS,
+    derive_line_board,
+    load_odds_fixture,
+)
 
 _PLAYER = "Stephen Curry"
 _LINE = 28.5
@@ -86,8 +90,10 @@ def _write_record(path: Path, nba_points: dict, wnba_points: dict) -> Path:
 def _books() -> list[dict]:
     books = derive_line_board([{_PLAYER: [_LINE]}])
     market = books[0]["markets"][0]
-    under = copy.deepcopy(market["outcomes"][0])
-    under["name"] = "Under"
+    recorded = load_odds_fixture(RECORDED_PLAYER_POINTS)
+    under = copy.deepcopy(recorded["bookmakers"][0]["markets"][0]["outcomes"][1])
+    under["description"] = _PLAYER
+    under["point"] = _LINE
     market["outcomes"].append(under)
     return books
 
@@ -135,7 +141,7 @@ class _ReadHistory:
         return _history()
 
 
-def _read(projected_value):
+def _read(projected_value, league: str = "nba"):
     player = BulkPropPlayer(
         player=_PLAYER,
         line=_LINE,
@@ -156,6 +162,7 @@ def _read(projected_value):
         home_team=None,
         away_team=None,
         projected_value=projected_value,
+        league=league,
     )
 
 
@@ -295,7 +302,7 @@ def test_eligible_nba_market_allows_the_model_number(monkeypatch, tmp_path):
     assert opened.direction == plain.direction
     assert opened.probability == plain.probability
     assert opened.combined_probability != plain.combined_probability
-    assert "projection" not in _signal_keys(opened)
+    assert _signal_keys(opened) == _signal_keys(plain) + ["projection"]
     assert opened.injury_status is None
     assert plain.has_projection is False
     assert plain.model_gate == ELIGIBLE_REASON

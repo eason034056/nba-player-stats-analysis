@@ -133,7 +133,9 @@ async def _events_with_top_reads(
     every top_read null so the event list still returns.
     """
     try:
-        reads = await load_stored_top_reads(response.date, offset_minutes)
+        reads = await load_stored_top_reads(
+            response.date, offset_minutes, league="nba"
+        )
     except Exception:
         logger.exception("NBA top_read join failed for %s", response.date)
         return response
@@ -857,7 +859,7 @@ async def get_event_reads_route(
             )
         chosen = next(iter(parsed))
     try:
-        return await get_event_reads(event_id, market=chosen)
+        return await get_event_reads(event_id, market=chosen, league="nba")
     except BulkPropsStoreUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except BulkPropsQueryFailed as exc:

@@ -20,9 +20,11 @@ and a machine-readable reason.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,8 +39,12 @@ ELIGIBLE_REASON = "eligible"
 _ENTRY_KEYS = frozenset({"eligible", "evidence", "recorded_at"})
 _EVIDENCE_KEYS = frozenset({"ticket_id", "hit_rate", "roi", "ci", "n_dates"})
 
-# path, mtime_ns, size -> (document, error reason or None)
-_LOAD_CACHE: dict[tuple[str, int, int], tuple[dict | None, str | None]] = {}
+# A successful parse, keyed by resolved path and the sha256 of the bytes.
+# A missing file, a permission error, and bad JSON are not stored. The
+# cap drops the oldest success when a new path would exceed it.
+_LOAD_CACHE_MAX = 16
+_LOAD_CACHE: dict[tuple[str, str], dict] = {}
+_LOAD_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -89,13 +95,48 @@ class GatedProjection:
     model_gate: str
 
 
+def _candidate_record_paths(module_file: Path) -> list[Path]:
+    """Return record paths to try, in order, without duplicates.
+
+    ``/app/data/model_eligibility.json`` is the image copy. The
+    Dockerfile sets ``WORKDIR /app`` and runs ``COPY data ./data``, so
+    the file is ``/app/data/model_eligibility.json``. In that image this
+    module is ``/app/app/services/model_eligibility.py``. ``parents[2]``
+    is ``/app`` and ``parents[3]`` is ``/``.
+
+    In a checkout the module is ``backend/app/services/model_eligibility.py``.
+    ``parents[2]`` is ``backend`` and ``parents[3]`` is the repo root.
+    The checked-in file is ``<repo>/data/model_eligibility.json``.
+
+    Args:
+        module_file: Path of this module, or a stand-in in a test.
+
+    Returns:
+        Candidates. The first one that is a file is the record.
+    """
+    here = module_file.resolve()
+    ordered = [Path("/app/data/model_eligibility.json")]
+    for depth in (2, 3):
+        if len(here.parents) > depth:
+            ordered.append(here.parents[depth] / "data" / "model_eligibility.json")
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in ordered:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        unique.append(candidate)
+    return unique
+
+
 def resolve_record_path() -> Path:
     """Path of the eligibility record.
 
     ``MODEL_ELIGIBILITY_PATH`` wins when it is set. That is how a test
-    points at its own file. Otherwise a file mounted at
-    ``/app/data/model_eligibility.json`` wins, and then
-    ``data/model_eligibility.json`` in the repo.
+    points at its own file. Otherwise the first existing file in
+    :func:`_candidate_record_paths` wins. When none of those files
+    exist, the last candidate is returned so the caller fails closed
+    with a missing record.
 
     Returns:
         The path to read. The file does not have to exist. A missing
@@ -104,10 +145,14 @@ def resolve_record_path() -> Path:
     override = os.environ.get("MODEL_ELIGIBILITY_PATH", "").strip()
     if override:
         return Path(override)
-    mounted = Path("/app/data/model_eligibility.json")
-    if mounted.is_file():
-        return mounted
-    return Path(__file__).resolve().parents[3] / "data" / "model_eligibility.json"
+    candidates = _candidate_record_paths(Path(__file__))
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return candidates[-1]
 
 
 def is_model_eligible(
@@ -210,40 +255,92 @@ def gate_model_projection(
     )
 
 
+def market_closed_after_cache(cached_model_gate: str, live_reason: str) -> bool:
+    """True when a cached item was eligible and the record now is not.
+
+    This only compares the two reasons. Callers drop the stored blend
+    when this is true and :func:`cached_blend_used_projection` is also
+    true. A cache written while the market was already closed keeps
+    its blend, and only the reason is refreshed.
+
+    Args:
+        cached_model_gate: ``model_gate`` stored on the cached item.
+        live_reason: Reason from a fresh read of the record.
+
+    Returns:
+        True when the record closed after the cache write.
+    """
+    return cached_model_gate == ELIGIBLE_REASON and live_reason != ELIGIBLE_REASON
+
+
+def cached_blend_used_projection(
+    signals: object,
+    projected_value: object = None,
+) -> bool:
+    """True when the stored blend included the model number.
+
+    The blend and tier are cleared only when the cached item used a
+    projection: a stored ``projected_value`` (0.0 counts) or a signal
+    whose key is ``projection``. Otherwise only ``model_gate`` is
+    refreshed.
+
+    Args:
+        signals: Signal list stored on the cached pick or read. None
+            and a non-list are treated as no projection signal.
+        projected_value: Number stored on a daily pick. Event reads
+            have no such field, so callers pass None.
+
+    Returns:
+        True when the blend used the model number.
+    """
+    if projected_value is not None:
+        return True
+    if not isinstance(signals, list):
+        return False
+    return any(getattr(signal, "key", None) == "projection" for signal in signals)
+
+
 def _load_document(path: Path) -> tuple[dict | None, str | None]:
     """Return the parsed object and an error reason.
 
     The error reason is None when the top-level JSON value is an object.
-    A missing path is not cached, so a file created later is seen.
+    The cache key is the resolved path plus the sha256 of the bytes just
+    read, so a same-size rewrite is a different key. A missing path, a
+    read error, and JSON that is not an object are not stored.
     """
     try:
         if not path.is_file():
             return None, RECORD_MISSING
-        stat = path.stat()
     except OSError:
         return None, RECORD_UNREADABLE
 
-    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
-    cached = _LOAD_CACHE.get(key)
-    if cached is not None:
-        return cached
-
     try:
         text = path.read_text(encoding="utf-8")
+        cache_path = str(path.resolve())
     except (OSError, UnicodeError):
-        loaded: tuple[dict | None, str | None] = (None, RECORD_UNREADABLE)
-    else:
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            loaded = (None, RECORD_UNREADABLE)
-        else:
-            if not isinstance(parsed, dict):
-                loaded = (None, RECORD_UNREADABLE)
-            else:
-                loaded = (_lowercase_leagues(parsed), None)
-    _LOAD_CACHE[key] = loaded
-    return loaded
+        return None, RECORD_UNREADABLE
+
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    key = (cache_path, digest)
+    with _LOAD_LOCK:
+        cached = _LOAD_CACHE.get(key)
+    if cached is not None:
+        return cached, None
+
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return None, RECORD_UNREADABLE
+    if not isinstance(parsed, dict):
+        return None, RECORD_UNREADABLE
+
+    document = _lowercase_leagues(parsed)
+    with _LOAD_LOCK:
+        if key not in _LOAD_CACHE:
+            while len(_LOAD_CACHE) >= _LOAD_CACHE_MAX:
+                _LOAD_CACHE.pop(next(iter(_LOAD_CACHE)))
+            _LOAD_CACHE[key] = document
+    return document, None
 
 
 def _lowercase_leagues(document: dict) -> dict:
@@ -270,7 +367,7 @@ def _decide_entry(entry: object) -> Eligibility:
     """Turn one market object into an eligibility decision."""
     if not isinstance(entry, dict):
         return Eligibility(False, MALFORMED_ENTRY)
-    if not _ENTRY_KEYS <= set(entry):
+    if set(entry) != _ENTRY_KEYS:
         return Eligibility(False, MALFORMED_ENTRY)
 
     eligible = entry.get("eligible")
@@ -295,7 +392,7 @@ def _decide_entry(entry: object) -> Eligibility:
 
 def _parse_evidence(raw: object, recorded_at: object) -> Evidence | None:
     """Parse a complete evidence block. None when any required field is bad."""
-    if not isinstance(raw, dict) or not _EVIDENCE_KEYS <= set(raw):
+    if not isinstance(raw, dict) or set(raw) != _EVIDENCE_KEYS:
         return None
     if not isinstance(recorded_at, str) or not recorded_at.strip():
         return None
