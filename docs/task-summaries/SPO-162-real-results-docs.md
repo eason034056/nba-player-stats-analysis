@@ -10,7 +10,7 @@ The real two-season retrain has numbers now. `docs/decisions/SPO-162/results.md`
 
 The tool keeps the box-score arm. No wider arm beat the last-10 mean and the box-score arm on every counting market. The placeholder flag stays off. The exclude-exactly-T flag stays off.
 
-A separate check reproduced the report and found no timestamp leak. The both arm's lower error comes from the prop line, which is now an input. At pick level it has no edge. Its hit rate does not clear the 52.4% break-even at −110, its posted-odds return is negative, and its error is worse than the line itself. Correlation with the points line is 0.986. No model arm may drive recommendations. That is the SPO-165 gate.
+A separate check reproduced the report and found no timestamp leak. The both arm's lower error comes from the prop line, which is now an input. At pick level it has no edge. Its hit rate does not clear the 52.4% break-even at −110, its posted-odds return is negative, and its error is worse than or tied with the line. Correlation with the points line is 0.986. No model arm may drive recommendations. That is the SPO-165 gate.
 
 ## Changes
 

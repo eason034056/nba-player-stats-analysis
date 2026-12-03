@@ -45,7 +45,7 @@ The interval is a paired bootstrap: 5,000 draws, seed 162, one cluster per game 
 
 The command printed this, and the flags stay off:
 
-> Keep the box-score arm. No injury, odds, or both arm beat the naive last-10 mean and the box-score arm on every sum market. A tie is not a win. The placeholder arm is not the baseline. The flag stays off. The exactly-T exclusion is not the baseline. That flag stays off. Prop arms use the real-opener subset as the primary evidence. Full-validation results on placeholder-stamped props are secondary.
+> Keep the box-score arm. No injury, odds, or both arm beat the naive last-10 mean and the box-score arm on every counting market. A tie is not a win. The placeholder arm is not the baseline. The flag stays off. The exactly-T exclusion is not the baseline. That flag stays off. Prop arms use the real-opener subset as the primary evidence. Full-validation results on placeholder-stamped props are secondary.
 
 ### Why that verdict
 
@@ -53,7 +53,7 @@ The written rule asks an arm to beat the last-10 mean and the box-score arm on e
 
 On the real-opener subset, the both arm is better than the last-10 mean on points, rebounds, assists, and the four combined markets. It is not better on threes, steals, or blocks. On blocks it is worse than the last-10 mean. On triple-double its Brier score is worse than the last-10 rate. One miss is enough. The both arm does not become the baseline. The odds arm and the placeholder arm fail the same all-markets test. The exclude-exact-T arm is close to the box-score arm, because it fit no prop-line column (see the check below).
 
-The box-score arm is itself worse than the last-10 mean on points, threes, and blocks. The rule still keeps it. No wider arm cleared every market.
+The box-score arm is clearly worse than the last-10 mean on points, threes, and blocks. The rule still keeps it. No wider arm cleared every market.
 
 ### Prop-line coverage
 
@@ -178,7 +178,7 @@ On the real-opener subset, a pick is over when the prediction is above the line 
 
 No arm's hit-rate interval clears 52.4% on points, rebounds, assists, or a combined market. 52.4% is the break-even hit rate at −110 odds. Posted-odds return is negative for every arm in every market. The only positive case in the check is always-under on steals, +0.4% with an interval from −2.6% to +3.5%. On threes and steals, hit rates of 53% to 55% at −110 are the under bias, not the model. Always-under hits 55.1% on threes, and at posted odds that is −1.4%.
 
-The both prediction follows the line. Correlation on points is 0.986. The average absolute gap from the line is 0.78 points, against 1.72 for the last-10 mean. The both arm is worse than the line on MAE in the table above.
+The both prediction follows the line. Correlation on points is 0.986. The average absolute gap from the line is 0.78 points, against 1.72 for the last-10 mean. The both arm's error is worse than or tied with the line. Assists is a tie: +0.010 [−0.002, +0.021].
 
 No blocks line and no triple-double line are in the data. Double-double lines are milestone prices only, so double-double has no over/under check.
 
