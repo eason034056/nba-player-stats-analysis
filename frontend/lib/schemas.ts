@@ -53,6 +53,17 @@ export const eventLineupStatusSchema = z.object({
 export type EventLineupStatus = z.infer<typeof eventLineupStatusSchema>;
 
 /**
+ * Why a model number is or is not on a pick or read.
+ * A missing key and JSON null both stay absent, so an older cache is not
+ * treated as ineligible. A present string is kept exactly as sent.
+ */
+export const modelGateSchema = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((value): string | undefined => (typeof value === "string" ? value : undefined));
+
+/**
  * Best stored daily pick for one event, joined by the events route.
  * `market` is a BALLDONTLIE market key (`player_points`), not the CSV metric (`points`).
  * A broken object becomes null so one bad row does not drop the slate.
@@ -63,6 +74,7 @@ export const topReadSchema = z.object({
   side: z.enum(["over", "under"]),
   line: z.number().finite(),
   probability: z.number().finite().min(0).max(1),
+  model_gate: modelGateSchema,
 });
 
 export type TopRead = z.infer<typeof topReadSchema>;
@@ -520,6 +532,7 @@ export const dailyPickSchema = z.object({
   
   // Nullable. The board omits a tag when the value is null.
   has_projection: z.boolean().optional().default(false),
+  model_gate: modelGateSchema,
   projected_value: z.number().nullable().optional(),
   projected_minutes: z.number().nullable().optional(),
   edge: z.number().nullable().optional(),
@@ -676,6 +689,7 @@ export const propReadSchema = z.object({
   combined_probability: unitProbability.nullable().optional().catch(null),
   tier: z.enum(["Strong play", "Playable", "Lean"]).nullable().optional().catch(null),
   signals: z.array(pickSignalSchema).nullable().optional().catch(null),
+  model_gate: modelGateSchema,
 });
 
 export type PropRead = z.infer<typeof propReadSchema>;

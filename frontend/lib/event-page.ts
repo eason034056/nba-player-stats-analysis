@@ -9,6 +9,7 @@
 import { format, parseISO } from "date-fns";
 import { enUS } from "date-fns/locale";
 
+import { modelIneligibleCopy } from "./model-gate";
 import { nbaTierFace, tierFromBackend, tierProbability } from "./nba-card";
 import { canonicalInjuryTag, injuryTag, type InjuryTag } from "./injury-tag";
 import { injuryTagForPlayer, isOutPick, isPlayerOutInGame } from "./picks-board";
@@ -904,6 +905,8 @@ export interface OurReadModel {
   listedOut: boolean;
   /** Injury chip for this read. Null when the player has no status word. */
   injury: InjuryTag | null;
+  /** Sentence when this market has no model-based pick. Null when Out wins, or the gate is quiet. */
+  modelNote: string | null;
 }
 
 function sameLine(a: number | null | undefined, b: number | null): boolean {
@@ -1140,6 +1143,7 @@ function buildNbaRead(args: {
         pick != null && isOutPick(pick)
           ? injuryTag(pick.injury_status_raw, pick.injury_status) ?? canonicalInjuryTag("out")
           : canonicalInjuryTag("out"),
+      modelNote: null,
     };
   }
   if (!pick) {
@@ -1159,6 +1163,7 @@ function buildNbaRead(args: {
         leanProbability: null,
         listedOut: false,
         injury: null,
+        modelNote: modelIneligibleCopy(postedRead.model_gate),
       };
     }
     return {
@@ -1175,6 +1180,7 @@ function buildNbaRead(args: {
       leanProbability: null,
       listedOut: false,
       injury: null,
+      modelNote: null,
     };
   }
   const direction = pick.direction === "under" ? "under" : "over";
@@ -1250,6 +1256,7 @@ function buildNbaRead(args: {
     leanProbability: finite(pick.probability) ? pick.probability : null,
     listedOut: false,
     injury: injuryTag(pick.injury_status_raw, pick.injury_status),
+    modelNote: modelIneligibleCopy(pick.model_gate),
   };
 }
 

@@ -367,6 +367,9 @@ export function DailyPicksBoard({
                   </div>
                   <div className="col-start-1 row-start-3 flex min-w-0 flex-col gap-1.5 md:col-start-4 md:row-start-2 md:self-start">
                     {caption ? <p className="text-xs leading-5 text-muted">{caption}</p> : null}
+                    {row.modelNote ? (
+                      <p className="text-xs leading-5 text-muted">{row.modelNote}</p>
+                    ) : null}
                     <TagList
                       tags={row.tags}
                       pick={pick}

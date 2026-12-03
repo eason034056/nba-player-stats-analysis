@@ -13,6 +13,7 @@ import { buildEventDetailHref, type LeagueSegment } from "./event-detail-link";
 import { METRIC_TO_MARKET, type MetricKey } from "./metric-to-market";
 import { boardRate, nbaTierFace, tierFromBackend } from "./nba-card";
 import { injuryTag, type InjuryTag } from "./injury-tag";
+import { modelIneligibleCopy } from "./model-gate";
 import { injuryTagForPlayer, isOutPick, isPlayerOutInGame } from "./picks-board";
 import {
   DIRECTION_DISPLAY_NAMES,
@@ -272,6 +273,8 @@ export interface TodayGameCard {
   topSource: TodayTopSource;
   href: string;
   injury: InjuryTag | null;
+  /** Sentence when this card is showing an ineligible events top_read. */
+  modelNote: string | null;
 }
 
 function topReadText(read: TopRead): string {
@@ -349,6 +352,7 @@ export function todayGames(
       tier,
       topSource: useApi ? "event" : pick ? "picks" : "none",
       href,
+      modelNote: useApi && apiRead ? modelIneligibleCopy(apiRead.model_gate) : null,
       injury: pick
         ? injuryTag(pick.injury_status_raw, pick.injury_status)
         : useApi && apiRead

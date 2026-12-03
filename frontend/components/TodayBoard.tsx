@@ -105,6 +105,7 @@ function GameTopRead({ game }: { game: TodayGameCard }) {
         <div className="mt-1 text-sm font-semibold text-ink">
           {game.topText ?? "No read on this game"}
         </div>
+        {game.modelNote ? <p className="mt-1 text-xs leading-5 text-muted">{game.modelNote}</p> : null}
         {game.injury ? (
           <div className="mt-1.5">
             <InjuryStatusTag tag={game.injury} />
@@ -302,6 +303,9 @@ function GamesBlock({
                   </span>
                   {game.injury ? <InjuryStatusTag tag={game.injury} /> : null}
                 </div>
+                {game.modelNote ? (
+                  <p className="mt-1 text-xs leading-5 text-muted">{game.modelNote}</p>
+                ) : null}
               </div>
               <div className="flex shrink-0 flex-col items-end gap-2">
                 {game.time && (
