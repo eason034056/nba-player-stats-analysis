@@ -1,0 +1,157 @@
+# SPO-164 — Edge versus the prop line
+
+- **Ticket:** SPO-164
+- **Branch:** `feature/SPO-164-residual-vs-line`
+- **Base:** `dev`
+
+The branch slug still says residual. The method is edge versus the line. The branch was not renamed.
+
+## Design (written before the numbers)
+
+The protocol in `docs/decisions/SPO-164/protocol.md` was written before the fixture command. The owner ruled on 2026-12-03 that the line is not a training input and that `actual - line` is not the target. The target is the actual stat. Features are box score and injury only. The edge `prediction - line` is used only to choose and score a pick.
+
+**Types**
+
+- `EdgeFit`: `models` (one regressor per sum market, or `None`), `features_requested` (the allow-list), `features_actually_fit` (columns that were not all missing on the training rows).
+- Prediction frame, the contract another study calls: `game_date`, `prediction`, `line`, `actual`, `over_price`, `under_price`.
+- `train_mask`: one boolean per row in the current order. `True` chooses `m` and is not scored. `False` is scored. Passing `margin` skips the choice. Passing both scores only the `False` rows at that frozen margin. Passing neither raises.
+
+**Split**
+
+Regime (a) is `split_two_seasons` with cutoff `2026-01-15`, plus `league == "nba"` on the whole frame. Regime (b) is a weekly walk-forward inside `2026-01-27` through `2026-03-22`. There is no multi-season split and no training on a season before 2024. SPO-168 owns the 2020-21+ dataset.
+
+## Data flow
+
+Written in the protocol before the fixture numbers. `build_dataset` can export the line and the two side prices with `snapshot_at <= T`. `fit_edge_models` calls `assert_line_free_features` and fits `HistGradientBoostingRegressor` on `y_<market>`. `prediction_table` builds the contract frame. `evaluate_edge_picks` chooses `m` and scores. This command does not open a database.
+
+## Blast radius
+
+| Caller | What it does with the change |
+|---|---|
+| `output_columns` / `assemble_dataset` / `frame_from_rows` / `export_dataset` | `--include-prop-prices` defaults off and requires `--include-prop-lines`. Default column list stays `OUTPUT_COLUMNS`. |
+| `PROP_SNAPSHOT_SQL` | Unchanged. Price SQL is a second string used only when the price flag is on. |
+| `median_prop_line_at_t` | Same books and same median. It now shares `_best_visible_books` with the price median. |
+| `split_two_seasons` | Still the SPO-162 cutoff. A non-`nba` league now raises. |
+| `train_baseline.py`, `ablation_injury.py`, `baseline.py` | Not edited. This study does not call `headline_feature_names` or `fit_arm`. |
+| `data/model_eligibility.json`, `docs/progress.md` | Not edited. |
+
+## Summary
+
+`python -m app.ml.edge_vs_line` fits a stat model that never sees the prop line, then bets over or under when `prediction - line` clears a margin chosen on training rows only. Hit rate, ROI at the posted side price, date-clustered intervals, and the eligibility candidate are one reusable function. The feature allow-list is one function, `line_free_feature_names`. The checked-in numbers are a synthetic fixture. Every market is ineligible. No real-database metric is in this change.
+
+## Changes
+
+| Area | Files | Change |
+|---|---|---|
+| Feature guard | `backend/app/ml/line_free.py` | Allow-list and `assert_line_free_features`. |
+| Pick evaluator | `backend/app/ml/edge_picks.py` | Margin, hit rate, ROI, date-clustered intervals, eligibility candidate. |
+| Study | `backend/app/ml/edge_vs_line.py` | SPO-162 split plus weekly walk-forward. No database. |
+| Prices | `backend/app/ml/prop_lines.py`, `backend/app/ml/build_dataset.py` | Opt-in side prices, same clock as the line. Default columns unchanged. |
+| League | `backend/app/ml/retrain_two_seasons.py` | `split_two_seasons` requires `league == "nba"`. |
+| Fixture | `backend/tests/fixtures/spo164/dataset.json`, `backend/tests/spo164_rows.py` | Made-up rows. Player ids start at 900001. |
+| Tests | `backend/tests/test_spo164_edge_vs_line.py` | Guard, leak correlation, train-only margin, walk-forward dates, clustered bootstrap, eligibility, Holm, league, price clock. |
+| Docs | `docs/decisions/SPO-164/` | Protocol, leakage, synthetic result, PENDING real-database commands. |
+
+## Why
+
+SPO-162's both-arm correlation with the line was 0.986, so a model that can see the line mostly copies it. Judging that copy by MAE does not say whether the prediction beats the line as a bet. Taking the line out of the matrix, and scoring only the over/under edge, separates those two questions. The evaluator and the guard are importable so SPO-168 can call them after both branches merge, without copying the rules and without this branch growing a second split.
+
+## Tests
+
+From `backend/`, `DATABASE_URL=""`. Full backend suite: **1967 passed, 345 skipped, 3 xfailed, 3 failed** in 62 seconds. The 3 failures are `test_spo160_injury_report_backfill.py` (two tests) and `test_spo160_qa_review.py::test_pause_cli_exits_1_and_prints_the_pause`. Each one is `Connect call failed` to `127.0.0.1:5432`. Those files do not import the SPO-164 modules. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed. Related ML tests before the full suite: 242 passed, 3 skipped.
+
+### Mutation checks
+
+Both edits were restored. The suite above is the restored tree.
+
+| Guard | Edit | Result |
+|---|---|---|
+| Walk-forward train date is strictly before the test week | `value < test_start` changed to `value <= test_start` | `test_walk_forward_train_dates_stay_before_the_test_week` failed: `EdgeStudyError: walk-forward train date is not strictly before the test week: max train 2026-02-03 and min test 2026-02-03` |
+| Hit-rate interval must start above 0.524 | `>` changed to `>=` | `test_eligibility_matches_the_protocol_thresholds` failed: `market_is_eligible(0.524, 0.01, 30, 200)` returned `True` |
+
+### CLI fixture summary
+
+```
+DATABASE_URL="" python -m app.ml.edge_vs_line \
+  --dataset tests/fixtures/spo164/dataset.json \
+  --synthetic \
+  --bootstrap-draws 2000 \
+  --seed 164 \
+  --out ../docs/decisions/SPO-164/synthetic_metrics.json \
+  --report ../docs/decisions/SPO-164/synthetic_report.md \
+  --eligibility-out ../docs/decisions/SPO-164/synthetic_eligibility.json
+```
+
+`synthetic edge study wrote synthetic_metrics.json. Eligible markets: none.`
+
+Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.0000, always-over also 1, 20 picks, 2 dates, eligible false. Threes: model and always-under 1, always-over 0, correlation null. Blocks: 0 picks. Injury coverage 0 of 60. The JSON has no player id and no database URL. These rows are not a betting result. The toy line sits far below the points stat, so always-over wins those bets too.
+
+### Steps that actually ran
+
+| Step | Ran |
+|---|---|
+| Read the split, prop clock, and trainers, then write the protocol data flow before any result | Yes |
+| Sketch the prediction-frame contract and `EdgeFit` in the protocol, then implement | Yes |
+| Fixture command end to end, summary pasted above | Yes |
+| Blast-radius table | Yes, this file |
+| Mutation of two guards, then restore | Yes |
+| Full backend suite | Yes. 1967 passed, 345 skipped, 3 xfailed, 3 failed on a missing Postgres at port 5432 |
+
+## 每個函式的字面意思與用法
+
+以下用函式名稱的英文字面來說明它做什麼、為什麼叫這個名字、呼叫時要傳什麼。私有函式（名稱以 `_` 開頭）只給同檔案使用。
+
+### `line_free.py`：線被擋在特徵外面
+
+- `LineFreeError`：line-free 是「不含盤口線」。Error 是錯誤。特徵名單不乾淨時丟出這個錯誤。
+- `line_free_feature_names()`：回傳唯一允許的欄位名稱 tuple。內容是主客場、出賽計數、近 5 與近 10 場的箱型數據，加上傷病缺陣欄位。沒有參數。訓練前呼叫它，不要在訓練器裡再抄一份名單。
+- `denied_line_feature_names()`：denied 是「明確拒絕」。回傳盤口線、兩邊價格、比賽讓分、總分、隱含得分這些欄位名稱。
+- `is_denied_feature(name)`：is 是「是不是」。一個名稱若在拒絕名單裡、以 `y_` 或 `prop_line_` 或 `opening_` 開頭、或名稱裡含 vig、line movement、missing line、implied probability，就回傳 True。
+- `assert_line_free_features(names)`：assert 是「斷言，不過就中止」。先檢查允許名單自己沒有被拒絕的名字，再檢查傳入的每一個名字都在允許名單上。`fit_edge_models` 在擬合前與丟掉全空欄之後各呼叫一次。
+
+### `edge_picks.py`：預測已經算完之後才談邊
+
+- `EdgePickError`：edge 是預測減盤口線，pick 是這一注的方向。缺欄位或參數衝突時丟出。
+- `require_prediction_columns(frame)`：require 是「必須有」。檢查 `game_date`、`prediction`、`line`、`actual`、`over_price`、`under_price`。SPO-168 合併後呼叫 `evaluate_edge_picks` 時，資料框就要是這六欄。
+- `market_is_eligible(...)`：market 是一個玩法（例如 player points）。eligible 是「夠格進入候選」。只有命中率區間下緣大於 0.524、ROI 區間下緣大於 0、日期至少 30、非平手注數至少 200，才回傳 True。剛好等於門檻是 False。
+- `holm_adjust(p_values)`：Holm 是一種多重比較修正。把有限的 p 值調大，`None` 留在家族外面。回傳的順序與輸入相同。這個數會寫進候選檔，但不會改 `eligible`。
+- `assign_picks(predictions, margin=0, force_side=None)`：assign 是「指派」。`side` 為 1 是大分，-1 是小分，0 是不下注。邊界剛好等於 margin 不下。`force_side` 設成 `"over"` 或 `"under"` 時忽略模型，用來算永遠買大、永遠買小。
+- `date_cluster_bootstrap_mean(dates, values, draws, seed, null_threshold=None)`：同一天的列合成一個 cluster，再對天重抽。回傳點估計、2.5 與 97.5 百分位、以及「平均數小於等於門檻」的單側 p 值。不回傳每一抽的原始值。只有一天時，區間等於點估計。
+- `summarize_picks(picks, draws, seed)`：summarize 是「彙總已經決定的注」。平手（實際值剛好等於盤口）不進命中率也不進 ROI。價格絕對值小於 100 的注仍算命中率與注數，但不進 ROI。沒有任何有價格的注時 ROI 是 null。
+- `choose_margin(predictions, grid=(0.0, 0.5, 1.0))`：只吃訓練列。ROI 最高者勝，平手看命中率，再平手取較小的 margin。沒有任何格子有可計價的注時，margin 是 0。這個函式沒有測試集參數。
+- `evaluate_edge_picks(predictions, train_mask=None, margin=None, ...)`：給另一個研究用的入口。`train_mask` 為 True 的列只用來選 margin。已經有 margin 就不要重選。兩個都不傳會丟錯。回傳裡的 `candidate` 含 `ticket_id`、`hit_rate`、`roi`、區間、`n_dates`、`n_picks`、`recorded_at`、`eligible`、`margin`。
+
+### `edge_vs_line.py`：這一張票的兩種切分
+
+- `EdgeStudyError`：研究流程的資料錯誤，例如抽樣次數小於 1，或訓練日沒有嚴格差在測試週之前。
+- `EdgeFit`：一次擬合的結果。`models` 的鍵是玩法名稱。
+- `calendar_weeks(start, end, block_days=7)`：從窗的第一天起每 7 天一塊，最後一塊收到窗的結束日。第一塊只當之後各週的歷史。
+- `training_and_test_masks(dates, test_start, test_end)`：訓練是嚴格早於 `test_start` 的日期。測試是 `test_start` 到 `test_end`，兩端都含。若訓練日的最大值不早於測試日的最小值，就丟錯。
+- `fit_edge_models(train, seed)`：只擬合總分型玩法。二元玩法（double-double、triple-double）不擬合。超參數與 `fit_baseline` 相同，`min_samples_leaf` 是 20，不做搜尋。
+- `predict_market(fit, frame, market)`：沒有模型時回傳全是 NaN，之後就不會形成注。
+- `prediction_table(frame, market, predicted)`：把資料集的日期、盤口、實際值、兩邊價格排成 `evaluate_edge_picks` 要的六欄。
+- `injury_coverage(frame)`：數有多少列傷病欄不是空的。`claim_injury_effect` 固定是 False。覆蓋率不是傷病效果。
+- `run_edge_study(...)`：跑完 regime (a) 與 regime (b)。`eligible` 只看 walk-forward 合併後的池。regime (a) 的真實開盤子集只報告。`multi_season` 固定是 False。
+- `render_report(result)`：把彙總寫成 Markdown。`synthetic` 為真時第一行標明這是假資料。
+- `main(argv=None)`：命令列。成功回傳 0，資料錯誤回傳 1。錯誤訊息若含 `://` 會在協定之前截斷，避免印出連線字串。
+
+用法（在 `backend/`）：
+
+```
+DATABASE_URL="" python -m app.ml.edge_vs_line \
+  --dataset tests/fixtures/spo164/dataset.json --synthetic \
+  --out ../docs/decisions/SPO-164/synthetic_metrics.json \
+  --report ../docs/decisions/SPO-164/synthetic_report.md \
+  --eligibility-out ../docs/decisions/SPO-164/synthetic_eligibility.json
+```
+
+## Follow-ups
+
+- Run the PENDING commands in `docs/decisions/SPO-164/results.md` on a local export. Do not commit the Parquet. Do not point it at `127.0.0.1:5434`.
+- SPO-168 calls `line_free_feature_names` and `evaluate_edge_picks` after both branches merge. This branch does not add the 2020-21+ split.
+- Injury rows still have no player ids. Coverage stays a count until that join exists. Do not read a coverage number as an injury effect.
+- Blocks, double-double, and triple-double have no two-sided line, so they stay out of the pick score.
+
+## Progress notes (for the docs PR)
+
+SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are PENDING. The 2020-21+ dataset stays on SPO-168.
