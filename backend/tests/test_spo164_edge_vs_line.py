@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -25,6 +26,7 @@ from app.ml.edge_picks import (
 )
 from app.ml.edge_vs_line import (
     fit_edge_models,
+    choose_scaled_margin,
     injury_coverage,
     margin_hit_grid_edge,
     prediction_table,
@@ -699,3 +701,40 @@ def test_walk_forward_margin_dates_exclude_the_test_week_and_the_fit_dates() -> 
     points = result["regime_real_opener_walk_forward"]["markets"]["player_points"]
     assert points["unposted_line_skips"] == 0
     assert "margin_hit_grid_edge" in points["candidate"]
+
+
+def test_empty_held_out_does_not_mark_a_grid_edge() -> None:
+    """No held-out dates means no margin was chosen. The edge flag stays false."""
+    empty = pd.DataFrame(
+        {
+            "date": pd.Series(dtype="object"),
+            "y_player_points": pd.Series(dtype="float64"),
+        }
+    )
+    detail = choose_scaled_margin(None, empty, empty, "player_points")
+    assert detail["margin"] == 0.0
+    assert detail["margin_chosen"] is False
+    assert detail["hit_grid_edge"] is False
+    assert detail["used_fallback"] is True
+    assert detail["selection_dates"] == []
+
+
+def test_real_results_replace_the_pending_section() -> None:
+    """The real section names the private copy and keeps every market ineligible."""
+    text = (Path(__file__).resolve().parents[2] / "docs" / "decisions" / "SPO-164" / "results.md").read_text()
+    assert "No real-database number is in this file." not in text
+    assert "private read-only copy of the history database" in text
+    assert "**No market is eligible.**" in text
+    assert "lined rows excluded (median line not posted)" in text
+    assert "would-be picks excluded" in text
+    assert "7 to 43 dates per fold" in text
+    assert "0 of 39,524 rows have a non-zero who-is-out value" in text
+    assert "`injury_report_missing` is non-zero on 105 of 39,524 training rows" in text
+    assert "49 of 63 market-folds" in text
+    assert "The 63 leaves out blocks." in text
+    assert "The model MAE is 1.1336 and the last-10 mean is 1.1306" in text
+    assert "Points picks go from 2,999 in the earlier run to 250 here." in text
+    assert "median taken-side price is -165" in text
+    assert "0 cells differed on re-export" in text
+    assert "| points | 250 | 37 |" in text
+    assert "| points | 250 | 37 | 52.0% [46.2%, 59.5%] | -3.6% [-14.3%, 10.3%] | 387 | 24 |" in text

@@ -2,7 +2,7 @@
   "bootstrap_cluster": "game date",
   "bootstrap_draws": 2000,
   "break_even_hit_rate": 0.524,
-  "code_version": "d88ddd9",
+  "code_version": "95516d0",
   "command": "python -m app.ml.edge_vs_line --dataset tests/fixtures/spo164/dataset.json --synthetic --bootstrap-draws 2000 --seed 164 --out ../docs/decisions/SPO-164/synthetic_metrics.json --report ../docs/decisions/SPO-164/synthetic_report.md --eligibility-out ../docs/decisions/SPO-164/synthetic_eligibility.json",
   "cutoff": "2026-01-15",
   "data_label": "synthetic fixture, not real players",

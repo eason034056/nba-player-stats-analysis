@@ -59,8 +59,8 @@ For one fold, or for the SPO-162 training block:
 - The scale is that temporary model's training-set residual SD: the sample standard deviation of `actual - prediction` on the early dates, for that market. The grid is `0`, `0.5`, and `1` times that SD. A missing or zero SD leaves the grid at `0` only.
 - The same selection rule as before scores that grid on the held-out dates only. The highest ROI wins. A tie goes to the higher hit rate, then to the smaller margin. A grid value with no priced, non-push pick is skipped. If every value is skipped, the margin is `0`.
 - For a walk-forward week, the held-out dates must also sit inside the real-opener window. A date before `2026-01-27` does not pick that week's margin. A test date is never in the fit part or the held-out part.
-- If the chosen multiple is `0` or `1`, the output sets `hit_grid_edge` true. The chosen margin, the SD, and the grid are stored per fold and market.
-- The model that scores the test dates is a new fit on the full training window. The held-out margin is applied frozen. The test rows are also scored at every grid value. That does not change the chosen margin.
+- If a margin was chosen and the multiple is `0` or `1`, the output sets `hit_grid_edge` true. The chosen margin, the SD, and the grid are stored per fold and market. An empty held-out slice does not choose a margin. The margin stays `0`, `margin_chosen` is false, and `hit_grid_edge` is false because no grid point was scored.
+- The model that scores the test dates is a new fit on the full training window. The test rows are scored only at that frozen margin. They are not scored at the other grid values.
 
 Over when `prediction - line > m`. Under when `prediction - line < -m`. An edge that lands on `m` is not a pick.
 
@@ -103,7 +103,7 @@ The fit may include injury columns. The history database's injury rows do not ha
 
 `median_prop_prices_at_t` is unchanged. It still takes the median of the raw American numbers across books, whatever line each book posted. Services, routes, and daily picks do not call it. The edge study does not use that median for ROI.
 
-The study prices a pick with `prices_at_posted_line`. Only books that posted the exact bet line are kept. Each book's American price is turned into an implied probability, the median of those probabilities is taken, and that median is turned back into American odds. A line that no book posted is not a pick. The skip is counted per market as `unposted_line_skips`. The quote JSON is not a feature.
+The study prices a pick with `prices_at_posted_line`. Only books that posted the exact bet line are kept. Each book's American price is turned into an implied probability, the median of those probabilities is taken, and that median is turned back into American odds. Those probabilities still include the book's vig. This is not a no-vig price. Two sides at `-110` stay `-110`. A line that no book posted is not a pick. The skip is counted per market as `unposted_line_skips`. The quote JSON is not a feature.
 
 ## What this file does not do
 
