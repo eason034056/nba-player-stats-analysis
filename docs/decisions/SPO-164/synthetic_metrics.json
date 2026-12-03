@@ -1485,12 +1485,12 @@
     "injury_coverage_train": {
       "any_injury_value_share": 0.0,
       "claim_injury_effect": false,
-      "nonzero_injury_value_share": 0.0,
+      "recorded_injury_value_share": 0.0,
       "note": "Injury rows in the history database do not have player ids yet, so these columns may be near-empty. The shares below are coverage only. They are not an injury effect.",
       "player_p_out_share": 0.0,
       "row_count": 60,
       "rows_with_any_injury_value": 0,
-      "rows_with_nonzero_injury_value": 0,
+      "rows_with_recorded_injury_value": 0,
       "rows_with_player_p_out": 0,
       "zero_counts_as_coverage": false
     },

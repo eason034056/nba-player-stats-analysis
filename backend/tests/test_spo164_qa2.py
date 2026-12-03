@@ -262,17 +262,17 @@ def test_injury_coverage_should_count_a_stored_zero_and_not_the_missing_flag() -
         }
     )
     problems: list[str] = []
-    if injury_coverage(blank)["rows_with_nonzero_injury_value"] != 0:
+    if injury_coverage(blank)["rows_with_recorded_injury_value"] != 0:
         problems.append("an all-null row was counted")
-    if injury_coverage(healthy)["rows_with_nonzero_injury_value"] != 1:
+    if injury_coverage(healthy)["rows_with_recorded_injury_value"] != 1:
         problems.append(
             "0 players out was counted as missing "
-            f"(got {injury_coverage(healthy)['rows_with_nonzero_injury_value']})"
+            f"(got {injury_coverage(healthy)['rows_with_recorded_injury_value']})"
         )
-    if injury_coverage(missing_report)["rows_with_nonzero_injury_value"] != 0:
+    if injury_coverage(missing_report)["rows_with_recorded_injury_value"] != 0:
         problems.append(
             "injury_report_missing=1 was counted as coverage "
-            f"(got {injury_coverage(missing_report)['rows_with_nonzero_injury_value']})"
+            f"(got {injury_coverage(missing_report)['rows_with_recorded_injury_value']})"
         )
     if injury_coverage(available)["rows_with_player_p_out"] != 1:
         problems.append(

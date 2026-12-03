@@ -58,9 +58,9 @@ SPO-162's both-arm correlation with the line was 0.986, so a model that can see 
 
 ## Tests
 
-From `backend/`. The SPO-164 files do not open a database, so they were run with `DATABASE_URL=""`, which skips database tests: `tests/test_spo164_qa2.py` 9 passed, `tests/test_spo164_qa_pr150.py` 15 passed, `tests/test_spo164_edge_vs_line.py` 17 passed. The default-column check reads `backend/tests/fixtures/spo164_base_dev_columns.json`. That file is the column tuple and the line SQL from commit `19b7725`. The test does not call git and does not use the network.
+From `backend/`. The SPO-164 files do not open a database, so they were run with `DATABASE_URL=""`, which skips database tests: `tests/test_spo164_qa3.py` 9 passed, `tests/test_spo164_qa2.py` 9 passed, `tests/test_spo164_qa_pr150.py` 15 passed, `tests/test_spo164_edge_vs_line.py` 17 passed. The default-column check reads `backend/tests/fixtures/spo164_base_dev_columns.json`. That file is the column tuple and the line SQL from commit `19b7725`. The test does not call git and does not use the network.
 
-The full suite needs a throwaway database. The command is `DATABASE_URL=postgresql://<user>@localhost:<port>/<throwaway_db> python3 -m pytest` from `backend/`. Do not use port 5434, and do not write a real password into this file. An empty `DATABASE_URL` skips database tests and makes the SPO-160 CLI tests dial port 5432. On a throwaway Postgres 16 the full suite was **2324 passed, 17 skipped, 4 xfailed, 0 failed**. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed on the edited modules.
+The full suite needs a throwaway database. The command is `DATABASE_URL=postgresql://<user>@localhost:<port>/<throwaway_db> python3 -m pytest` from `backend/`. Do not use port 5434, and do not write a real password into this file. An empty `DATABASE_URL` skips database tests and makes the SPO-160 CLI tests dial port 5432. On a throwaway Postgres 16 the full suite was **2333 passed, 17 skipped, 4 xfailed, 0 failed**. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed on the edited modules.
 
 ### Mutation checks
 
@@ -73,6 +73,7 @@ Each edit was restored before the suite above.
 | MAE uses only rows with a finite line | the `np.isfinite(lines)` term was removed from `comparison_mae` | `test_prediction_mae_ignores_unlined_rows_with_small_errors` failed: `mae_rows` was 4, not 2 |
 | Default columns match the vendored base text | one column name in `spo164_base_dev_columns.json` was changed | `test_default_columns_and_line_sql_match_base_dev` failed on the column tuple, then passed again after the name was restored |
 | A stored injury zero counts, and the missing-report flag does not | coverage went back to counting only non-zero values, and `injury_report_missing` counted again | `test_injury_coverage_should_count_a_stored_zero_and_not_the_missing_flag` failed, then passed after the count was restored |
+| A documented edge command passes exactly one origin flag | `--from-database` was removed from the real-run command in `results.md` | `test_every_documented_cli_command_passes_one_origin_flag` failed on `results.md`, then passed after the flag was restored |
 
 ### CLI fixture summary
 
@@ -102,7 +103,7 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 | Fixture command end to end, summary pasted above | Yes |
 | Blast-radius table | Yes, this file |
 | Mutation of two guards, then restore | Yes |
-| Full backend suite | Yes, on a throwaway Postgres. 2324 passed, 17 skipped, 4 xfailed, 0 failed. The documented command uses a placeholder host, not a real password |
+| Full backend suite | Yes, on a throwaway Postgres. 2333 passed, 17 skipped, 4 xfailed, 0 failed. The documented command uses a placeholder host, not a real password |
 
 ## 每個函式的字面意思與用法
 
@@ -138,7 +139,7 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 - `fit_edge_models(train, seed)`：只擬合總分型玩法。二元玩法（double-double、triple-double）不擬合。超參數與 `fit_baseline` 相同，`min_samples_leaf` 是 20，不做搜尋。
 - `predict_market(fit, frame, market)`：沒有模型時回傳全是 NaN，之後就不會形成注。
 - `prediction_table(frame, market, predicted)`：把資料集的日期、盤口、實際值、兩邊價格排成 `evaluate_edge_picks` 要的六欄。
-- `injury_coverage(frame)`：數傷病覆蓋。欄位有存數字就算，包含 0。空白不算。只有 `injury_report_missing` 這個旗標不算。`Available` 對應的 `p_out` 0 算有值。`claim_injury_effect` 固定是 False。
+- `injury_coverage(frame)`：數傷病覆蓋。欄位有存數字就算，包含 0。空白不算。只有 `injury_report_missing` 這個旗標不算。`Available` 對應的 `p_out` 0 算有值。計數的鍵是 `rows_with_recorded_injury_value`，因為 0 也算。`claim_injury_effect` 固定是 False。
 - `run_edge_study(...)`：跑完 regime (a) 與 regime (b)。`eligible` 只看 walk-forward 合併後的池。`synthetic` 沒有預設值，呼叫時必須傳。為真時 `ran_against_database` 是 false、`real_database_metrics` 是 PENDING。明確傳 false 時這兩個欄改成這次輸入本身的結果。
 - `render_report(result)`：把彙總寫成 Markdown。`synthetic` 為真時第一行標明這是假資料，文末寫真實資料庫的數字不在這次。不是合成資料時文末不寫那句。
 - `main(argv=None)`：命令列。成功回傳 0，資料錯誤回傳 1。錯誤訊息若含 `://` 會在協定之前截斷，避免印出連線字串。
@@ -162,4 +163,4 @@ DATABASE_URL="" python -m app.ml.edge_vs_line \
 
 ## Progress notes (for the docs PR)
 
-SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. The deny check is case-insensitive. MAE for the prediction, the line, and the last-10 mean uses only rows with a finite line. A synthetic run is labeled as such; a run that is not marked synthetic is not labeled pending. Injury coverage counts a stored zero. The missing-report flag alone does not. Last-10 error uses the raw last-10 column and does not fall back to last-5. `synthetic` has no default. The base column list and line SQL are a checked-in fixture from commit 19b7725, not a git fetch. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are not copied into this summary. The 2020-21+ dataset stays on SPO-168.
+SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. The deny check is case-insensitive. MAE for the prediction, the line, and the last-10 mean uses only rows with a finite line. A synthetic run is labeled as such; a run that is not marked synthetic is not labeled pending. Injury coverage counts a stored zero. The count key is `rows_with_recorded_injury_value`. The missing-report flag alone does not. A real-database command passes `--from-database`. `--synthetic` is only for the fixture. Last-10 error uses the raw last-10 column and does not fall back to last-5. `synthetic` has no default. The base column list and line SQL are a checked-in fixture from commit 19b7725, not a git fetch. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are not copied into this summary. The 2020-21+ dataset stays on SPO-168.

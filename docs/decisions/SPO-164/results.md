@@ -39,6 +39,7 @@ The next command reads that file and does not open a database. `DATABASE_URL=""`
 ```
 DATABASE_URL="" python -m app.ml.edge_vs_line \
   --dataset <local-spo164.parquet> \
+  --from-database \
   --cutoff 2026-01-15 \
   --real-opener-window 2026-01-27:2026-03-22 \
   --bootstrap-draws 2000 \
@@ -48,4 +49,4 @@ DATABASE_URL="" python -m app.ml.edge_vs_line \
   --eligibility-out <local-spo164-eligibility.json>
 ```
 
-Omit `--synthetic` on that run. The candidate file is not `data/model_eligibility.json`.
+That run passes `--from-database`. `--synthetic` is only for the fixture run. The candidate file is not `data/model_eligibility.json`.
