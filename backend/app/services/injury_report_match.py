@@ -24,6 +24,7 @@ import asyncpg
 from app.services.injury_report_names import (
     AMBIGUOUS,
     AMBIGUOUS_G_LEAGUE,
+    EXACT_OTHER_SEASON,
     UNMATCHED,
     UNMATCHED_G_LEAGUE,
     CatalogPlayer,
@@ -114,10 +115,19 @@ RETURNING 1
 # QA rows keep this method. Re-ingest already leaves it alone.
 _HELD = "held"
 
-# A different player id may replace a stored id only for these methods.
-# A non-null id is never replaced by null, whatever the method is.
+# A different non-null id may replace a stored id only when the stored
+# method is in this set. ``exact_other_season`` is here so a wrong
+# cross-season id can be corrected on a later rematch. ``exact_team_season``,
+# ``exact_season``, ``fuzzy_team``, ``surname_initial``, ``held``, and a
+# null method stay closed. A clear to null is always refused.
 _REOPENABLE = frozenset(
-    {UNMATCHED, UNMATCHED_G_LEAGUE, AMBIGUOUS, AMBIGUOUS_G_LEAGUE}
+    {
+        UNMATCHED,
+        UNMATCHED_G_LEAGUE,
+        AMBIGUOUS,
+        AMBIGUOUS_G_LEAGUE,
+        EXACT_OTHER_SEASON,
+    }
 )
 
 
@@ -368,7 +378,9 @@ async def rematch_injury_rows(
     A row whose ``match_method`` is ``held`` is counted and not updated.
     Any other row is matched again. A stored non-null id is kept when
     this pass would clear it or replace it with a different player,
-    unless the stored method is unresolved. That row is counted as
+    unless the stored method is in ``_REOPENABLE``. That set is the four
+    unresolved methods plus ``exact_other_season``, so a wrong
+    cross-season id can be corrected. A refused row is counted as
     ``kept``. A null id is filled. The same id may change method.
     ``dry_run`` true does not update and does not insert into ``players``.
     A second call updates nothing, because the stored values already

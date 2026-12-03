@@ -109,7 +109,7 @@ def test_may_replace_allows_a_different_id_only_when_reopenable() -> None:
         assert _may_replace(5, method, 9) is (method in _REOPENABLE)
     assert _may_replace(5, "exact_team_season", 9) is False
     assert _may_replace(5, "fuzzy_team", 9) is False
-    assert _may_replace(5, "exact_other_season", 9) is False
+    assert _may_replace(5, "exact_other_season", 9) is True
 
 
 @pytest.mark.asyncio
@@ -119,10 +119,10 @@ async def test_rematch_keeps_improvements_and_refuses_a_clear(
 ) -> None:
     """Each legitimate write lands. A null answer does not clear a stored id.
 
-    A different player id is kept when the stored method is resolved.
-    ``exact_other_season`` is not reopenable. ``kept`` counts refused
-    clears and refused replacements. The printed line and the log have
-    counts only.
+    A different player id is kept when the stored method is closed.
+    ``exact_other_season`` is reopenable, so 88001 becomes 77011.
+    ``exact_team_season`` stays. ``kept`` counts refused clears and
+    refused replacements. The printed line and the log have counts only.
     """
     from app.services.injury_report_match import (
         format_rematch_counts,
@@ -194,11 +194,13 @@ async def test_rematch_keeps_improvements_and_refuses_a_clear(
     )
     other = _catalog(_player(77011, "Quinn", "Zzebrafi", (2, 2023)))
     swapped = await rematch_injury_rows(db, league="nba", catalog=other, dry_run=False)
-    assert swapped.updated == 0
-    assert swapped.kept[0].rows == 1
+    assert swapped.updated == 1
+    assert swapped.kept == ()
     row = (await _injury_rows(db))[0]
-    assert row["bdl_player_id"] == 88001
-    assert row["match_method"] == "exact_other_season"
+    assert row["bdl_player_id"] == 77011
+    assert row["match_method"] == "exact_team_season"
+    again_other = await rematch_injury_rows(db, league="nba", catalog=other, dry_run=False)
+    assert again_other.updated == 0
 
     await db.execute(
         """
