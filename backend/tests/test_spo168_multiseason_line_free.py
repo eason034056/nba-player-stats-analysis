@@ -9,6 +9,7 @@ larger than the training split.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import subprocess
@@ -37,6 +38,7 @@ from app.ml.multiseason import (
     TRAIN_SEASONS,
     VALIDATION_SEASON,
     MultiseasonError,
+    _naive_window,
     assert_line_free_features,
     attach_pick_scores,
     blocked_feature_names,
@@ -700,6 +702,17 @@ def test_unshifted_last5_still_raises() -> None:
                 }
             ]
         )
+
+
+def test_naive_window_checks_last10_before_last5() -> None:
+    """``_naive_window`` reads last-10 before last-5.
+
+    Both columns are filled, so the label is ``last10``. Swapping the two
+    checks in the function source would put the last-5 call first.
+    """
+    source = inspect.getsource(_naive_window)
+    assert source.index("_shifted_last10") < source.index("_shifted_last5")
+    assert _naive_window({"pts_last_10": 12.0, "pts_last_5": 8.0}, "player_points") == "last10"
 
 
 def test_both_empty_windows_are_left_out_of_both_means() -> None:
