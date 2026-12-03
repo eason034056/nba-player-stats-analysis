@@ -428,8 +428,12 @@ def choose_scaled_margin(
     ``early_fit`` was fit on ``early`` only. Residual SD is
     ``actual - prediction`` on those same early rows. The grid is 0, half
     that SD, and one SD. :func:`choose_margin` then runs on ``held_out``
-    and nowhere else. An empty held-out frame, or no residual SD, keeps
-    margin 0 and does not call :func:`choose_margin`.
+    and nowhere else.
+
+    An empty held-out frame does not call :func:`choose_margin`. The
+    margin stays 0, ``margin_chosen`` is false, and ``hit_grid_edge`` is
+    false because no grid point was scored. A missing or zero residual SD
+    still calls :func:`choose_margin` on the single-point grid ``(0,)``.
 
     A test date must not be in ``early`` or ``held_out``. The caller refits
     on the full training window after this returns.
@@ -447,6 +451,7 @@ def choose_scaled_margin(
             "residual_sd": residual_sd,
             "grid": list(grid),
             "hit_grid_edge": False,
+            "margin_chosen": False,
             "scaled": scaled,
             "used_fallback": True,
             "selection_dates": sorted(set(selection)),
@@ -460,6 +465,7 @@ def choose_scaled_margin(
         "residual_sd": residual_sd,
         "grid": list(grid),
         "hit_grid_edge": margin_hit_grid_edge(margin, grid, scaled=scaled),
+        "margin_chosen": not bool(choice["used_fallback"]),
         "scaled": scaled,
         "used_fallback": bool(choice["used_fallback"]),
         "selection_dates": sorted(set(selection)),
