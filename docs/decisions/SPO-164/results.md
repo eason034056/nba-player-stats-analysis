@@ -4,7 +4,7 @@ The protocol in `protocol.md` was written before this file. The thresholds were 
 
 ## Synthetic fixture
 
-`synthetic_metrics.json`, `synthetic_report.md`, and `synthetic_eligibility.json` are a made-up fixture. `data_label` is `synthetic fixture, not real players`. `real_database_metrics` is `PENDING`. `ran_against_database` is false. `code_version` is `e95db73`. Bootstrap draws are 2000 and the seed is 164.
+`synthetic_metrics.json`, `synthetic_report.md`, and `synthetic_eligibility.json` are a made-up fixture. `data_label` is `synthetic fixture, not real players`. `real_database_metrics` is `PENDING`. `ran_against_database` is false. `code_version` is `b612f16`. Bootstrap draws are 2000 and the seed is 164.
 
 The fixture puts the points, rebounds, assists, and combo actuals at 20 or 30, with the last-10 column equal to that actual. The line is the repeating noise 1 through 5. Opening spread, total, and implied points are set equal to the points actual on purpose. Those columns are not in the fitted list. The fitted names are the 21 box-score columns. Every injury column was empty on the training rows and was dropped. Injury coverage is 0 of 60 training rows. `claim_injury_effect` is false.
 

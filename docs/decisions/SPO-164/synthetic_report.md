@@ -12,7 +12,7 @@ Rule: hit_rate_ci_low > 0.524 AND roi_ci_low > 0 AND n_dates >= 30 AND n_picks >
 ## Injury coverage
 
 Injury rows in the history database do not have player ids yet, so these columns may be near-empty. The shares below are coverage only. They are not an injury effect.
-Training rows with a non-zero injury value: 0 of 60. A stored zero is not coverage.
+Training rows with a stored injury value: 0 of 60. A stored zero counts. A missing-report flag alone does not.
 Training rows with player_injury_p_out: 0.
 No injury effect is claimed.
 

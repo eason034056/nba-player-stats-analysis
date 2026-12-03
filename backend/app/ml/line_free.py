@@ -106,11 +106,14 @@ def is_denied_feature(name: str) -> bool:
     """Return whether ``name`` is a line, a price, a label, or a game-odds column.
 
     The check ignores letter case. ``closing_``, ``opening_``, ``line_``,
-    ``prop_``, and ``implied_`` are denied as prefixes. A name that contains
-    ``odds`` or ``moneyline``, or that ends in ``_odds``, is denied. Short
-    words (``vig``, ``line``, ``spread``, ``total``, ``price``, ``book``,
-    ``consensus``) match the whole name or one ``_`` piece, so ``vigorous``
-    is not denied. This is the list a later study should import.
+    ``prop_``, and ``implied_`` are denied as prefixes. ``closing`` also
+    matches when no underscore follows it, so ``Closingline`` and
+    ``CLOSINGLINE`` are denied. A name that contains ``odds`` or
+    ``moneyline``, or that ends in ``_odds``, is denied. Short words
+    (``vig``, ``line``, ``spread``, ``total``, ``price``, ``book``,
+    ``consensus``) match the whole name or one ``_`` piece. The piece
+    ``books`` counts as ``book``. ``vigorous`` is not denied. This is the
+    list a later study should import.
     """
     folded = _folded_name(name)
     known = {_folded_name(item) for item in denied_line_feature_names()}
@@ -120,9 +123,20 @@ def is_denied_feature(name: str) -> bool:
         return True
     if folded.startswith(_DENY_PREFIXES):
         return True
+    # The camel split needs a lower-to-upper boundary, which ``Closingline``
+    # and ``CLOSINGLINE`` do not have. The prefix is still ``closing``.
+    if "closing_" in _DENY_PREFIXES and folded.startswith("closing"):
+        return True
     if "odds" in folded or "moneyline" in folded or folded.endswith("_odds"):
         return True
-    return any(token in _DENY_TOKENS for token in folded.split("_"))
+    return any(_deny_token(token) in _DENY_TOKENS for token in folded.split("_"))
+
+
+def _deny_token(token: str) -> str:
+    """Return the deny word for one ``_`` piece. ``books`` is ``book``."""
+    if token == "books":
+        return "book"
+    return token
 
 
 def assert_line_free_features(names: Sequence[str]) -> None:

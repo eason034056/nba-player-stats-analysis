@@ -41,17 +41,16 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from app.ml.ablation_injury import (
     AblationError,
     _p_out_column,
-    _status_text,
     numeric_matrix,
-    official_value_columns,
+    official_coverage_count,
 )
 from app.ml.baseline import (
     BINARY_MARKETS,
+    NAIVE_COMPONENTS,
     SUM_MARKETS,
     BaselineError,
     _numeric_array,
     label_column,
-    naive_projection,
 )
 from app.ml.edge_picks import (
     BREAKEVEN_HIT_RATE,
@@ -222,19 +221,28 @@ def _column_or_nan(frame: pd.DataFrame, name: str) -> np.ndarray:
 
 
 def _last10_values(frame: pd.DataFrame, market: str) -> np.ndarray:
-    """Last-10 naive for each row. A missing window stays NaN. It is not filled with 0."""
-    values: list[float] = []
-    for row in frame.to_dict(orient="records"):
-        naive = naive_projection(row, market)
-        values.append(np.nan if naive is None else float(naive))
-    return np.asarray(values, dtype=np.float64)
+    """Raw last-10 mean for each row.
+
+    Combo markets add the component ``<stat>_last_10`` columns. A missing
+    last-10 stays NaN. Last-5 is not used, and a missing window is not
+    filled with 0.
+    """
+    total = np.zeros(len(frame), dtype=np.float64)
+    present = np.ones(len(frame), dtype=bool)
+    for stat in NAIVE_COMPONENTS[market]:
+        values = _column_or_nan(frame, f"{stat}_last_10")
+        finite = np.isfinite(values)
+        present &= finite
+        total = np.where(finite, total + values, total)
+    total[~present] = np.nan
+    return total
 
 
 def prediction_table(frame: pd.DataFrame, market: str, predicted: np.ndarray) -> pd.DataFrame:
     """Build the column contract :func:`evaluate_edge_picks` requires.
 
-    ``last10`` is the naive mean. It is not a feature. MAE uses it only on
-    rows that also have a finite line.
+    ``last10`` is the raw last-10 mean, not the last-5 fallback. It is not
+    a feature. MAE uses it only on rows that also have a finite line.
     """
     if len(predicted) != len(frame):
         raise EdgeStudyError("predictions do not align with the rows")
@@ -251,38 +259,29 @@ def prediction_table(frame: pd.DataFrame, market: str, predicted: np.ndarray) ->
     )
 
 
-def _nonzero_injury_rows(frame: pd.DataFrame) -> int:
-    """Rows with a non-zero injury number or a non-empty status word.
-
-    A stored zero is not coverage. ``official_coverage_count`` treats a
-    zero as present, which makes an all-zero export look fully covered.
-    """
-    if frame.empty:
-        return 0
-    mask = np.zeros(len(frame), dtype=bool)
-    for name in official_value_columns():
-        if name not in frame.columns:
-            continue
-        if name == "player_injury_status":
-            mask |= np.array([_status_text(value) for value in frame[name].tolist()], dtype=bool)
-            continue
-        values = _numeric_array(frame[name])
-        mask |= np.isfinite(values) & (values != 0.0)
-    return int(mask.sum())
+def _coverage_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Drop the missing-report flag so it cannot count as coverage by itself."""
+    return frame.drop(columns=["injury_report_missing"], errors="ignore")
 
 
 def injury_coverage(frame: pd.DataFrame) -> dict[str, Any]:
-    """Count non-zero injury values. The counts are coverage, not an effect."""
+    """Count stored injury values. A zero counts. The flag alone does not.
+
+    :func:`official_coverage_count` treats a non-null minute, count, or
+    status as present, including a stored zero. ``injury_report_missing``
+    is removed first, because a 1 there means the report was absent.
+    ``player_injury_p_out`` of 0 (Available) is present too. The counts
+    are coverage, not an effect.
+    """
     rows = int(len(frame))
+    covered = official_coverage_count(_coverage_frame(frame))
     if rows == 0:
         share = None
         p_share = None
-        covered = 0
         p_rows = 0
     else:
-        covered = _nonzero_injury_rows(frame)
         p_out = _p_out_column(frame)
-        p_rows = int((np.isfinite(p_out) & (p_out != 0.0)).sum())
+        p_rows = int(np.isfinite(p_out).sum())
         share = covered / rows
         p_share = p_rows / rows
     return {
@@ -291,7 +290,8 @@ def injury_coverage(frame: pd.DataFrame) -> dict[str, Any]:
         "any_injury_value_share": share,
         "rows_with_nonzero_injury_value": covered,
         "nonzero_injury_value_share": share,
-        "zero_counts_as_coverage": False,
+        "zero_counts_as_coverage": True,
+        "missing_report_flag_counts_as_coverage": False,
         "rows_with_player_p_out": p_rows,
         "player_p_out_share": p_share,
         "claim_injury_effect": False,
@@ -389,12 +389,15 @@ def run_edge_study(
     windows: Sequence[DateWindow],
     draws: int = DEFAULT_DRAWS,
     seed: int = DEFAULT_SEED,
-    synthetic: bool = False,
+    synthetic: bool,
     recorded_at: str | None = None,
     command: str | None = None,
     code_version: str | None = None,
 ) -> dict[str, Any]:
     """Fit both regimes and score bets. Does not open a database.
+
+    ``synthetic`` has no default. The caller says whether the rows are a
+    made-up fixture. Omitting it cannot label a fixture as a database run.
 
     Eligibility uses regime (b), the pooled walk-forward weeks inside the
     real-opener window. Regime (a)'s real-opener block is reported and does
@@ -721,10 +724,10 @@ def render_report(result: dict[str, Any]) -> str:
             "",
             result["regime_spo162_split"]["injury_coverage_train"]["note"],
             (
-                "Training rows with a non-zero injury value: "
-                f"{result['regime_spo162_split']['injury_coverage_train']['rows_with_nonzero_injury_value']} "
+                "Training rows with a stored injury value: "
+                f"{result['regime_spo162_split']['injury_coverage_train']['rows_with_any_injury_value']} "
                 f"of {result['regime_spo162_split']['injury_coverage_train']['row_count']}. "
-                "A stored zero is not coverage."
+                "A stored zero counts. A missing-report flag alone does not."
             ),
             (
                 "Training rows with player_injury_p_out: "
@@ -781,10 +784,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--eligibility-out", required=True, type=Path)
-    parser.add_argument(
+    origin = parser.add_mutually_exclusive_group(required=True)
+    origin.add_argument(
         "--synthetic",
         action="store_true",
-        help="Label every output as a made-up fixture. Required for the checked-in file.",
+        help="Label every output as a made-up fixture.",
+    )
+    origin.add_argument(
+        "--from-database",
+        action="store_true",
+        help="The rows came from a database export. This command still does not open a database.",
     )
     parser.add_argument("--code-version", default=None)
     return parser

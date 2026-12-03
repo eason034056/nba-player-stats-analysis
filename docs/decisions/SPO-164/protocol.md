@@ -65,7 +65,7 @@ ROI uses the posted American price for the side that was bet, stake of 1. A pric
 
 Each sum market also gets an always-over baseline and an always-under baseline on the same lined rows. Those baselines do not use the model.
 
-MAE of the prediction, the line, and the last-10 mean are secondary, and they use the same rows: rows whose line is finite. An unlined row is left out of all three. The correlation between the prediction and the line is a diagnostic. A constant prediction has no correlation and is stored as null. It is not treated as 1.
+MAE of the prediction, the line, and the raw last-10 mean are secondary, and they use the same rows: rows whose line is finite. The last-10 value is the export column `<stat>_last_10`. A combo market adds those columns. It does not fall back to last-5. An unlined row is left out of all three. When any last-10 value is finite, a lined row whose last-10 is missing is left out of all three as well. When every last-10 is missing, the prediction and the line still use the lined rows, and the last-10 mean is null. The correlation between the prediction and the line is a diagnostic. A constant prediction has no correlation and is stored as null. It is not treated as 1.
 
 ## Bootstrap and eligibility
 
@@ -88,7 +88,7 @@ Holm adjustment is applied across sum markets that have a finite one-sided boots
 
 ## Injury coverage
 
-The fit may include injury columns. The history database's injury rows do not have player ids yet, so those columns may be almost empty. The command reports the share of rows with a non-zero injury value. A stored zero is not coverage. The share with a non-zero `player_injury_p_out` is reported the same way. That share is coverage. It is not an injury effect, and this study does not claim one.
+The fit may include injury columns. The history database's injury rows do not have player ids yet, so those columns may be almost empty. The command reports the share of rows with a stored injury value. A stored zero counts. A null does not. `injury_report_missing` by itself does not. `player_injury_p_out` of 0, which is Available, counts. That share is coverage. It is not an injury effect, and this study does not claim one.
 
 ## Prices in the export
 

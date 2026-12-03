@@ -70,6 +70,9 @@ def test_allow_list_rejects_prop_odds_and_line_names() -> None:
     assert is_denied_feature("vig_free_prob")
     assert is_denied_feature("y_player_points")
     assert is_denied_feature("team_implied_moneyline")
+    assert is_denied_feature("Closingline") is True
+    assert is_denied_feature("CLOSINGLINE") is True
+    assert is_denied_feature("n_books") is True
     assert is_denied_feature("vigorous") is False
     assert is_denied_feature("lineup") is False
     with pytest.raises(LineFreeError):
@@ -533,7 +536,7 @@ def test_origin_labels_follow_the_synthetic_flag() -> None:
     assert "not marked synthetic" in real_report
 
 
-def test_injury_coverage_does_not_count_a_stored_zero() -> None:
+def test_injury_coverage_counts_a_stored_zero() -> None:
     frame = pd.DataFrame(
         {
             "team_missing_minutes": [0.0, 0.0, 12.0],
@@ -541,10 +544,9 @@ def test_injury_coverage_does_not_count_a_stored_zero() -> None:
         }
     )
     coverage = injury_coverage(frame)
-    assert coverage["zero_counts_as_coverage"] is False
-    assert coverage["rows_with_nonzero_injury_value"] == 1
-    assert coverage["nonzero_injury_value_share"] == pytest.approx(1 / 3)
-    assert coverage["rows_with_any_injury_value"] == 1
+    assert coverage["zero_counts_as_coverage"] is True
+    assert coverage["rows_with_any_injury_value"] == 3
+    assert coverage["any_injury_value_share"] == pytest.approx(1.0)
 
 
 def test_synthetic_rows_are_nba_and_not_2026() -> None:

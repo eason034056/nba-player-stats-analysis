@@ -68,10 +68,10 @@ _HELD_DENY = (
     "prop_under_odds_player_points",
 )
 
-# Aliases a later allow-list edit could add. The predicate misses these.
-# assert_line_free_features still raises today, because they are not on the
-# allow-list. The self-check at line_free.py uses is_denied_feature, so the
-# same names would pass if they were added to line_free_feature_names.
+# Aliases a later allow-list edit could add. is_denied_feature ignores
+# letter case, so these are denied. assert_line_free_features also raises
+# because they are not on the allow-list. The self-check uses the same
+# predicate, so adding one of these names to the allow-list fails there.
 _ALIAS_DENY = (
     "closing_line",
     "closing_spread",
@@ -130,11 +130,10 @@ def test_held_deny_names_and_requested_aliases_raise() -> None:
 
 
 def test_deny_predicate_catches_closing_odds_price_and_mixed_case() -> None:
-    """A bad edit to the allow-list is caught only when is_denied_feature is true.
+    """A bad edit to the allow-list is caught because is_denied_feature is true.
 
-    Prefixes are matched case-sensitively (line_free.py). Words are a short
-    substring list. These aliases are line, price, or game-odds names and
-    are not denied, so the self-check would let them through.
+    The check ignores letter case. These aliases are line, price, or
+    game-odds names, and each one is denied.
     """
     missed = [name for name in _ALIAS_DENY if not is_denied_feature(name)]
     assert missed == []
