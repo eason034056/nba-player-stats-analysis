@@ -317,6 +317,10 @@ def as_date(value: object) -> date:
     written day. ``build_dataset`` stores ``games.date`` that way, not as
     a tip timestamp.
 
+    Do not pass ``datetime_utc``. A tip at 19:00 in New York is 00:00 UTC
+    the next day, so this function would move that game onto the next
+    calendar day. Every call in this module reads the ``date`` column.
+
     Raises:
         RetrainError: the cell is missing or not a date.
     """

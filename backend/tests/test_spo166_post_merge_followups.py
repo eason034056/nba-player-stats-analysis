@@ -16,6 +16,7 @@ from app.ml.ablation_injury import main as ablation_main
 from app.ml.ablation_openers import OpenerAblationError, _assert_shared_values
 from app.ml.baseline import headline_feature_names
 from app.ml.labels import label_column_names
+from app.ml import retrain_two_seasons
 from app.ml.retrain_two_seasons import RetrainError, as_date, main as retrain_main
 from app.ml.retrain_two_seasons import split_two_seasons
 from app.ml.train_baseline import (
@@ -127,3 +128,16 @@ def test_as_date_uses_the_utc_day_for_an_aware_datetime() -> None:
     assert as_date(date(2026, 1, 15)) == date(2026, 1, 15)
     assert as_date("2026-01-15") == date(2026, 1, 15)
     assert as_date("2026-01-15T03:00:00+00:00") == date(2026, 1, 15)
+
+
+def test_as_date_callers_read_the_date_column_not_the_tip() -> None:
+    """No call passes ``datetime_utc``. Each one reads the ``date`` column.
+
+    An aware US evening tip is the next UTC day. Stored ``games.date`` is
+    the day the split must use.
+    """
+    for line in inspect.getsource(retrain_two_seasons).splitlines():
+        if "as_date(" not in line or line.strip().startswith("def as_date"):
+            continue
+        assert "datetime_utc" not in line
+        assert '["date"]' in line or "['date']" in line

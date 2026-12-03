@@ -14,9 +14,17 @@ _USERINFO_PASSWORD = re.compile(
     r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:)[^@\s]+@"
 )
 # ``user:password@host`` with no scheme. The user must start with a letter,
-# so ``12:30@venue`` does not match.
-_SCHEMELESS_USERINFO = re.compile(
-    r"(?P<user>[A-Za-z_][A-Za-z0-9_.%-]*):(?P<password>[^@\s/:]+)@"
+# so ``12:30@venue`` does not match. A password may contain ``@`` or ``:``
+# when a ``:``, ``/``, ``?``, or ``#`` tail follows the host. Without that
+# tail the password stops at ``@``, ``:``, ``/``, or whitespace.
+_SCHEMELESS_USER = r"[A-Za-z_][A-Za-z0-9_.%-]*"
+_SCHEMELESS_WITH_TAIL = re.compile(
+    rf"(?P<user>{_SCHEMELESS_USER}):(?P<password>[^/\s]+)"
+    rf"@(?P<host>[^/\s?#:]*)(?P<tail>[:/?#])"
+)
+_SCHEMELESS_BARE = re.compile(
+    rf"(?P<user>{_SCHEMELESS_USER}):(?P<password>[^@\s/:]+)"
+    rf"@(?P<host>[A-Za-z0-9.-]*)"
 )
 
 
@@ -62,34 +70,61 @@ def mask_database_url(url: str | None) -> str:
     return _KEYWORD_PASSWORD.sub(r"\1***", masked)
 
 
-def _mask_schemeless_userinfo(match: re.Match[str]) -> str:
-    """Replace a scheme-less DSN password.
+def _keep_schemeless(user: str, password: str, host: str, tail: str) -> bool:
+    """Return True only for a jersey number or a ``mailto:`` address.
 
-    A digit-only password is a clock or a jersey (``12:30@``, ``player:23@``).
-    A letter-only password in front of a dotted host with no port and no
-    path is an address (``Alice:bob@example.com``, ``mailto:user@host``).
+    A jersey is ``user:NN@host``: ``NN`` is one or two digits, the host has
+    no dot, and nothing after the host starts with ``:``, ``/``, ``?``, or
+    ``#``. ``mailto:letters@dotted.host`` is kept only when the password is
+    all letters, the host has a dot, and that same tail is absent.
+    ``mailto:user@localhost`` is masked, because ``localhost`` has no dot.
+    ``Alice:bob@example.com`` is masked. It is the same shape as a letter
+    password on a dotted database host.
     """
+    if tail.startswith((":", "/", "?", "#")):
+        return False
+    if password.isdigit() and 1 <= len(password) <= 2 and host != "" and "." not in host:
+        return True
+    return (
+        user.lower() == "mailto"
+        and password.isalpha()
+        and password != ""
+        and "." in host
+    )
+
+
+def _mask_schemeless_with_tail(match: re.Match[str]) -> str:
+    """Mask a password when a port, path, query, or fragment follows.
+
+    The tail is checked before any digit exception, so ``user:24681357@host:5432``
+    does not stay visible. A password that itself contains ``@`` or ``:`` is
+    inside this match, so neither half is left behind.
+    """
+    return f"{match.group('user')}:***@{match.group('host')}{match.group('tail')}"
+
+
+def _mask_schemeless_bare(match: re.Match[str]) -> str:
+    """Mask ``user:password@host`` when no structural tail follows."""
+    user = match.group("user")
     password = match.group("password")
-    if password.isdigit():
+    host = match.group("host")
+    tail = match.string[match.end() :]
+    if _keep_schemeless(user, password, host, tail):
         return match.group(0)
-    rest = match.string[match.end() :]
-    host_match = re.match(r"[A-Za-z0-9.-]+", rest)
-    host = host_match.group(0) if host_match else ""
-    tail = rest[len(host) :]
-    has_port_or_path = tail.startswith((":", "/"))
-    if password.isalpha() and "." in host and not has_port_or_path:
-        return match.group(0)
-    return f"{match.group('user')}:***@"
+    return f"{user}:***@{host}"
 
 
 def mask_schemeless_userinfo(text: str) -> str:
     """Mask ``user:password@host`` when the text has no URL scheme.
 
-    Clocks, jersey numbers, and ``name:name@host`` addresses are kept.
-    A password that is not all digits and not a letter-only mailbox is
-    replaced, and the host stays.
+    The host stays. A clock (``12:30@venue``) never matches, because the
+    user name must start with a letter. A one- or two-digit jersey on a
+    host with no dot stays. ``mailto:user@example.com`` stays.
+    ``mailto:user@localhost`` does not. Every other password is replaced,
+    including an all-letter password on ``db.example.com``.
     """
-    return _SCHEMELESS_USERINFO.sub(_mask_schemeless_userinfo, text)
+    masked = _SCHEMELESS_WITH_TAIL.sub(_mask_schemeless_with_tail, text)
+    return _SCHEMELESS_BARE.sub(_mask_schemeless_bare, masked)
 
 
 def redact_scheme_secrets(text: str | None, secrets: tuple[str, ...] = ()) -> str:
@@ -132,10 +167,11 @@ def redact_secrets(text: str | None, secrets: tuple[str, ...] = ()) -> str:
 
     This is :func:`redact_scheme_secrets` plus a scheme-less
     ``user:password@host``. A clock (``12:30@venue``), a jersey
-    (``player:23@team``), and an address (``Alice:bob@example.com``) stay.
-    ``pass=`` and ``token=`` stay here; recorded commands mask those
-    separately. A failed ``--out`` write prints this form so
-    ``user:password@host`` does not reach stderr.
+    (``player:23@team``), and ``mailto:user@example.com`` stay. A plain
+    ``alice@example.com`` has no colon, so it stays too.
+    ``Alice:bob@example.com`` is masked. ``pass=`` and ``token=`` stay
+    here; recorded commands mask those separately. A failed ``--out``
+    write prints this form so ``user:password@host`` does not reach stderr.
 
     Args:
         text: Exception or log text. It may contain a full DSN.

@@ -253,7 +253,8 @@ def _redact_provenance(text: str) -> str:
     """Mask passwords in text that is written into provenance or stderr.
 
     ``redact_secrets`` masks a scheme URL, ``password=``, and a scheme-less
-    ``user:password@host`` (clocks and mailbox-shaped text stay). A recorded
+    ``user:password@host``. Clocks, jersey numbers, and ``mailto:`` links
+    stay. A letter password on a dotted host does not. A recorded
     command and a failed ``--out`` write also mask ``pwd=``, ``pass=``,
     ``passwd=``, ``token=``, ``api_key=``, and ``api-key=``.
     """
