@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import subprocess
+import json
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -40,8 +40,10 @@ from app.ml.sources import PRIOR_DATE, row_is_visible
 from tests.spo164_rows import build_rows
 
 _REPO = Path(__file__).resolve().parents[2]
-# Full id. A short id is not a ref the remote will fetch.
-_BASE = "19b7725d774ab21b77b02c3ab9875ed079b9e3a4"
+# Text copied from commit 19b7725d774ab21b77b02c3ab9875ed079b9e3a4.
+# output_columns is OUTPUT_COLUMNS in backend/app/ml/build_dataset.py.
+# prop_snapshot_sql is PROP_SNAPSHOT_SQL in backend/app/ml/prop_lines.py.
+_BASE_DEV_FIXTURE = _REPO / "backend/tests/fixtures/spo164_base_dev_columns.json"
 
 # Names the deny predicate already rejects. A regression that drops one of
 # these from the exact list, the prefixes, or the word list fails here.
@@ -99,32 +101,6 @@ _ALIAS_DENY = (
     "consensus_line",
     "alt_line",
 )
-
-
-def _git_show(spec: str) -> str:
-    """Read one committed file. A shallow checkout fetches that commit first."""
-    revision = spec.split(":", 1)[0]
-    present = subprocess.run(
-        ["git", "cat-file", "-e", revision],
-        cwd=_REPO,
-        capture_output=True,
-        text=True,
-    )
-    if present.returncode != 0:
-        fetched = subprocess.run(
-            ["git", "fetch", "--depth", "1", "origin", revision],
-            cwd=_REPO,
-            capture_output=True,
-            text=True,
-        )
-        if fetched.returncode != 0:
-            raise subprocess.CalledProcessError(
-                fetched.returncode,
-                fetched.args,
-                output=fetched.stdout,
-                stderr=fetched.stderr,
-            )
-    return subprocess.check_output(["git", "show", spec], cwd=_REPO, text=True)
 
 
 def _bet(**kwargs: object) -> dict[str, object]:
@@ -418,23 +394,26 @@ def test_non_nba_league_raises_and_is_not_filtered_to_nba() -> None:
 
 
 def test_default_columns_and_line_sql_match_base_dev() -> None:
-    """Side prices are not in the default column list. The line SQL is unchanged."""
-    base_build = _git_show(f"{_BASE}:backend/app/ml/build_dataset.py")
+    """Side prices are not in the default column list. The line SQL is unchanged.
+
+    The compared text is vendored from commit 19b7725d774ab21b77b02c3ab9875ed079b9e3a4.
+    """
+    # Source commit: 19b7725d774ab21b77b02c3ab9875ed079b9e3a4.
+    base = json.loads(_BASE_DEV_FIXTURE.read_text(encoding="utf-8"))
     head_build = (_REPO / "backend/app/ml/build_dataset.py").read_text(encoding="utf-8")
-    base_props = _git_show(f"{_BASE}:backend/app/ml/prop_lines.py")
     head_props = (_REPO / "backend/app/ml/prop_lines.py").read_text(encoding="utf-8")
 
     def block(src: str, start_key: str, end_key: str) -> str:
         start = src.index(start_key)
-        end = src.index(end_key, start)
+        # The SQL end marker also sits inside the opening assignment, so the
+        # search starts after that opening key.
+        end = src.index(end_key, start + len(start_key))
         return src[start:end]
 
-    assert block(base_build, "OUTPUT_COLUMNS = (", "\n)\n") == block(head_build, "OUTPUT_COLUMNS = (", "\n)\n")
-    assert block(base_props, 'PROP_SNAPSHOT_SQL = """', '"""') == block(
-        head_props, 'PROP_SNAPSHOT_SQL = """', '"""'
-    )
-    assert "PROP_SNAPSHOT_PRICE_SQL" not in base_props
-    assert "include_prop_prices" not in base_build
+    assert block(head_build, "OUTPUT_COLUMNS = (", "\n)\n") == base["output_columns"]
+    assert block(head_props, 'PROP_SNAPSHOT_SQL = """', '"""') == base["prop_snapshot_sql"]
+    assert "PROP_SNAPSHOT_PRICE_SQL" not in base["prop_snapshot_sql"]
+    assert "include_prop_prices" not in base["output_columns"]
     assert output_columns() == OUTPUT_COLUMNS
     assert output_columns(False) == OUTPUT_COLUMNS
     assert "prop_over_odds_player_points" not in OUTPUT_COLUMNS

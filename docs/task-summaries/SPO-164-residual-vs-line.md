@@ -58,7 +58,7 @@ SPO-162's both-arm correlation with the line was 0.986, so a model that can see 
 
 ## Tests
 
-From `backend/`. The SPO-164 files do not open a database, so they were run with `DATABASE_URL=""`, which skips database tests: `tests/test_spo164_qa_pr150.py` 15 passed, `tests/test_spo164_edge_vs_line.py` 17 passed. The default-column check reads commit `19b7725`. A shallow checkout does not have that commit, so the test fetches that one commit from origin when it is missing.
+From `backend/`. The SPO-164 files do not open a database, so they were run with `DATABASE_URL=""`, which skips database tests: `tests/test_spo164_qa_pr150.py` 15 passed, `tests/test_spo164_edge_vs_line.py` 17 passed. The default-column check reads `backend/tests/fixtures/spo164_base_dev_columns.json`. That file is the column tuple and the line SQL from commit `19b7725`. The test does not call git and does not use the network.
 
 The full suite needs a throwaway database. The command is `DATABASE_URL=postgresql://<user>@localhost:<port>/<throwaway_db> python3 -m pytest` from `backend/`. Do not use port 5434, and do not write a real password into this file. An empty `DATABASE_URL` skips database tests and makes the SPO-160 CLI tests dial port 5432. On a throwaway Postgres 16 the full suite was **2315 passed, 17 skipped, 4 xfailed, 0 failed**. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed on the edited modules.
 
@@ -71,6 +71,7 @@ Each edit was restored before the suite above.
 | Walk-forward train date is strictly before the test week | `value < test_start` changed to `value <= test_start` | `test_walk_forward_train_dates_stay_before_the_test_week` failed: `EdgeStudyError` max train `2026-02-03` and min test `2026-02-03` |
 | Hit-rate interval must start above 0.524 | `>` changed to `>=` | `market_is_eligible(0.524, 0.01, 30, 200)` returned `True` |
 | MAE uses only rows with a finite line | the `np.isfinite(lines)` term was removed from `comparison_mae` | `test_prediction_mae_ignores_unlined_rows_with_small_errors` failed: `mae_rows` was 4, not 2 |
+| Default columns match the vendored base text | one column name in `spo164_base_dev_columns.json` was changed | `test_default_columns_and_line_sql_match_base_dev` failed on the column tuple, then passed again after the name was restored |
 
 ### CLI fixture summary
 
@@ -160,4 +161,4 @@ DATABASE_URL="" python -m app.ml.edge_vs_line \
 
 ## Progress notes (for the docs PR)
 
-SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. The deny check is case-insensitive. MAE for the prediction, the line, and the last-10 mean uses only rows with a finite line. A synthetic run is labeled as such; a run that is not marked synthetic is not labeled pending. Injury coverage ignores stored zeros. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are not copied into this summary. The 2020-21+ dataset stays on SPO-168.
+SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. The deny check is case-insensitive. MAE for the prediction, the line, and the last-10 mean uses only rows with a finite line. A synthetic run is labeled as such; a run that is not marked synthetic is not labeled pending. Injury coverage ignores stored zeros. The base column list and line SQL are a checked-in fixture from commit 19b7725, not a git fetch. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are not copied into this summary. The 2020-21+ dataset stays on SPO-168.
