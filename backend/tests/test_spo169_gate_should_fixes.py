@@ -198,6 +198,52 @@ def test_load_cache_stays_bounded_and_failed_reads_are_not_stored(tmp_path: Path
     assert len(eligibility._LOAD_CACHE) == _LOAD_CACHE_MAX
 
 
+def test_extra_evidence_key_fails_closed_when_the_entry_keys_are_exact(tmp_path: Path):
+    """An extra evidence key is malformed even when the entry keys are exact."""
+    evidence = {
+        "ticket_id": "SPO-164",
+        "hit_rate": 0.57,
+        "roi": 0.04,
+        "ci": [0.51, 0.63],
+        "n_dates": 40,
+        "source": "lab",
+    }
+    entry = {
+        "eligible": True,
+        "evidence": evidence,
+        "recorded_at": "2026-12-02T03:38:00Z",
+    }
+    path = tmp_path / "evidence.json"
+    path.write_text(
+        json.dumps({"nba": {"player_points": entry}, "wnba": {"player_points": _closed_entry()}}),
+        encoding="utf-8",
+    )
+    from app.services.model_eligibility import MALFORMED_ENTRY, gate_model_projection
+
+    decision = is_model_eligible("nba", "player_points", record_path=path)
+    gated = gate_model_projection(
+        "nba", "player_points", projected_value=30.0, line=24.5, record_path=path
+    )
+    assert decision.reason == MALFORMED_ENTRY
+    assert gated.projected_value is None
+
+
+def test_a_missing_line_does_not_emit_a_null_projection_slot(tmp_path, monkeypatch):
+    path = _write_record(tmp_path / "open.json", _open_entry(), _closed_entry())
+    monkeypatch.setenv("MODEL_ELIGIBILITY_PATH", str(path))
+    signals, combined, _total = build_nba_signals(
+        side="over",
+        line=None,
+        player_name=_PLAYER,
+        market_probability=0.58,
+        projected_value=30.0,
+        league="nba",
+        market="player_points",
+    )
+    assert "projection" not in {signal.key for signal in signals}
+    assert combined is not None
+
+
 def test_points_board_copies_a_recorded_under():
     recorded = load_odds_fixture(RECORDED_PLAYER_POINTS)
     source = recorded["bookmakers"][0]["markets"][0]["outcomes"][1]

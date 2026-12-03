@@ -576,7 +576,8 @@ def build_nba_signals(
     Returns:
         ``(signals, combined_probability, adjustment_total)``. The first
         four keys follow ``SIGNAL_SPECS``. ``projection`` is last, and
-        only when the record allowed the number.
+        only when the record allowed the number and the line is finite.
+        A null slot is not added.
     """
     threshold = _finite(line)
     fair = resolve_market_probability(
@@ -615,7 +616,7 @@ def build_nba_signals(
         history_signal(history_rate),
         defense_signal(rank, side),
     ]
-    if used is not None:
+    if used is not None and edge is not None:
         signals.append(projection_signal(used, edge))
     if side not in ("over", "under"):
         return signals, None, None

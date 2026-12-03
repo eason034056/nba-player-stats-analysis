@@ -21,7 +21,7 @@ No market in `data/model_eligibility.json` was opened. `model_gate` is still a s
 | `backend/app/api/nba.py` | The NBA routes pass `league="nba"` into top reads and event reads. |
 | `backend/app/models/schemas.py` | TopRead docstring indent. Signal text says the projection slot appears only when the record allows it. |
 | `backend/tests/test_spo165_qa_gaps.py` | QA gap file. The five xfail marks are removed. |
-| `backend/tests/test_spo169_gate_should_fixes.py` | File-flip cache tests, blend gate, WNBA league, image path, cache cap, recorded Under. |
+| `backend/tests/test_spo169_gate_should_fixes.py` | File-flip cache tests, blend gate, WNBA league, image path, cache cap, recorded Under, extra evidence key, no null projection slot. |
 | `backend/tests/test_spo165_model_gate.py` | The second outcome is the recorded FanDuel Under. An open market includes the projection signal. |
 | `backend/tests/test_spo135_qa.py` | The projection-math test opens `player_points` in a temp record so the number is allowed. |
 | `docs/task-summaries/SPO-169-gate-should-fixes.md` | This note. |
@@ -39,9 +39,9 @@ In the image, `parents[3]` of `/app/app/services/model_eligibility.py` is `/`, s
 ## Item results
 
 1. **Re-gate on read.** Done. Both cache hits call the record. A market that was `eligible` and is now closed drops the projection fields and sets `combined_probability` to null. The Redis body is not rewritten. The next read applies the record again.
-2. **Exact keys.** Done. `set(entry) != _ENTRY_KEYS` and `set(raw) != _EVIDENCE_KEYS`. An extra key is `ineligible: malformed eligibility entry`.
+2. **Exact keys.** Done. `set(entry) != _ENTRY_KEYS` and `set(raw) != _EVIDENCE_KEYS`. An extra key on the entry or on the evidence block is `ineligible: malformed eligibility entry`.
 3. **Load cache.** Done. Key is `(resolved path, sha256 of the bytes)`. Missing files, permission errors, and bad JSON are not stored. `threading.Lock` guards the dict. Cap is 16, oldest success dropped first.
-4. **`build_nba_signals`.** Done. It calls `gate_model_projection`. When the returned number is not null, the projection signal is appended after the four fixed signals. The SPO-165 assertion that an open market omits that slot was updated to require the slot. That assertion described the old hole.
+4. **`build_nba_signals`.** Done. It calls `gate_model_projection`. When the returned number is not null and the line is finite, the projection signal is appended after the four fixed signals. A missing line does not add a null slot. The SPO-165 assertion that an open market omits that slot was updated to require the slot. That assertion described the old hole.
 5. **League.** Done. The NBA route passes `league="nba"`. `best_top_reads(..., league="wnba")` and `_read_for_player(..., league="wnba")` read the WNBA row. Daily analysis still rejects `wnba` before the gate, because the odds provider only registers NBA.
 6. **Path.** Done. Order is `MODEL_ELIGIBILITY_PATH`, then `/app/data/model_eligibility.json`, then `parents[2]/data`, then `parents[3]/data`. The first file wins. If none exist, the last candidate is returned and the read is `ineligible: eligibility record missing`.
 7. **Fixture.** Done. No invented Under. `test_spo165_model_gate._books` copies `odds_api_event_odds__player_points.json` bookmakers[0].markets[0].outcomes[1], which is FanDuel's recorded Dyson Daniels Under (`name` Under, `price` -113). Only `description` and `point` are rewritten, the same way `derive_line_board` rewrites the Over.
