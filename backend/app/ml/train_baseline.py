@@ -23,6 +23,7 @@ import argparse
 import json
 import logging
 import math
+import os
 import re
 import shlex
 import subprocess
@@ -1067,33 +1068,40 @@ def write_metrics(payload: Mapping[str, object], path: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-class _OutputPath(Path):
+class _OutputPath(os.PathLike[str]):
     """``--out`` path. The file is written where the caller asked.
 
     ``str(path)`` is the shared redactor, so a printed ``wrote`` line drops
-    a scheme-URL password. ``os.fspath(path)`` is the original path. A
-    password that is part of a directory name is still part of the path
-    that is opened.
+    a scheme-URL password. ``os.fspath(path)`` and ``write_text`` use the
+    original path. A password that is part of a directory name is still
+    part of the path that is opened.
+
+    This is not a ``pathlib.Path`` subclass. Python 3.11's ``Path`` has no
+    ``_flavour``, and subclassing it raises ``AttributeError`` when the
+    CLI parses ``--out``.
     """
 
-    _source: str
-
-    def __new__(cls, value: str) -> _OutputPath:
-        path = super().__new__(cls, value)
-        object.__setattr__(path, "_source", value)
-        return path
+    def __init__(self, value: str) -> None:
+        self._path = Path(value)
+        self._source = value
 
     def __fspath__(self) -> str:
-        return Path.__str__(self)
+        return os.fspath(self._path)
 
     def __str__(self) -> str:
-        source = getattr(self, "_source", None)
-        if source is None:
-            return Path.__str__(self)
-        return redact_secrets(source)
+        return redact_secrets(self._source)
+
+    @property
+    def parent(self) -> Path:
+        """Directory that ``write_metrics`` creates before writing."""
+        return self._path.parent
+
+    def write_text(self, data: str, encoding: str | None = None) -> int:
+        """Write the metrics JSON to the original path."""
+        return self._path.write_text(data, encoding=encoding)
 
 
-def output_path(value: str) -> Path:
+def output_path(value: str) -> _OutputPath:
     """Argparse type for ``--out``.
 
     The metrics file is written to ``value``. Masking applies only to the

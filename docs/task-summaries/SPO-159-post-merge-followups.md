@@ -70,7 +70,7 @@ Mutation: removing the `_` to `-` rewrite in flag names made `test_leak_password
 
 `dsn.redact_secrets` is back to masking only a scheme URL and `password=`. `pass=3`, `token=3`, `12:30@venue`, and `Alice:bob@example.com` stay as written for every shared caller. Recorded commands use a provenance helper for scheme-less `user:password@host` and for `pwd=`, `pass=`, `passwd=`, `token=`, `api_key=`, and `api-key=`.
 
-`--out` is no longer parsed with `redacted_output_path`. The file is written to the path that was passed. `str(--out)` and the `wrote` line use the shared redactor.
+`--out` is no longer parsed with `redacted_output_path`. The parsed value is a path-like object, not a `Path` subclass (Python 3.11's `Path` cannot be subclassed). The file is written to the path that was passed. `str(--out)` and the `wrote` line use the shared redactor.
 
 A command string is split with `shlex.split` before any masking, then masked, then joined. An unmatched quote stores `***` for the whole command. A secret flag with no `=` hides the next non-flag token, so `--password --dataset <secret>` does not keep `<secret>`. Env names match `PASSWORD`, `SECRET`, `TOKEN`, `KEY`, `PWD`, and `APIKEY` as substrings. `pass = 3` is not one of those names.
 
