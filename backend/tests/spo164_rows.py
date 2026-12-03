@@ -16,7 +16,12 @@ from pathlib import Path
 from app.ml.absence import ABSENCE_FEATURE_COLUMNS, OFFICIAL_COUNT_COLUMNS
 from app.ml.baseline import headline_feature_names
 from app.ml.labels import CATALOG_MARKETS, label_column_names
-from app.ml.prop_lines import prop_line_column, prop_over_odds_column, prop_under_odds_column
+from app.ml.prop_lines import (
+    prop_book_quotes_column,
+    prop_line_column,
+    prop_over_odds_column,
+    prop_under_odds_column,
+)
 
 UNDER_MARKETS = ("player_threes", "player_steals")
 NO_LINE_MARKETS = ("player_blocks", "player_double_double", "player_triple_double")
@@ -102,6 +107,10 @@ def build_rows() -> list[dict[str, object]]:
                     row[prop_line_column(market)] = line_noise
                 row[prop_over_odds_column(market)] = PRICE
                 row[prop_under_odds_column(market)] = PRICE
+                row[prop_book_quotes_column(market)] = json.dumps(
+                    [{"line": row[prop_line_column(market)], "over": PRICE, "under": PRICE}],
+                    separators=(",", ":"),
+                )
             rows.append(row)
     return rows
 

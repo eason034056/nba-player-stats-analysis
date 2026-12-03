@@ -18,7 +18,7 @@ after the fit. That scorer uses ``edge = prediction - line`` only.
 
 from __future__ import annotations
 
-import json
+import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -47,13 +47,17 @@ from app.ml.build_dataset import (
     MULTISEASON_LINE_FREE_START,
 )
 from app.ml.edge_picks import DEFAULT_SEED, evaluate_edge_picks
-from app.ml.edge_vs_line import margin_hit_grid_edge
+from app.ml.edge_vs_line import _quotes_from_cell, margin_hit_grid_edge
 from app.ml.line_free import (
     assert_line_free_features,
     is_denied_feature,
     line_free_feature_names as _shared_line_free_feature_names,
 )
-from app.ml.prop_lines import prices_at_posted_line, prop_book_quotes_column
+from app.ml.prop_lines import (
+    prices_at_posted_line,
+    prop_book_quotes_column,
+    prop_book_quotes_column_names,
+)
 from app.ml.train_baseline import (
     FittedBaseline,
     _predict_probability,
@@ -62,6 +66,8 @@ from app.ml.train_baseline import (
     _take_columns,
     mask_command_string,
 )
+
+logger = logging.getLogger(__name__)
 
 # 2020-21 .. 2023-24 train. 2024-25 validates. 2025-26 is the one test.
 TRAIN_SEASONS: tuple[int, ...] = (2020, 2021, 2022, 2023)
@@ -88,6 +94,19 @@ REGULAR_SEASON_WINDOWS: dict[int, tuple[date, date]] = {
     2024: (date(2024, 10, 22), date(2025, 4, 13)),
     2025: (date(2025, 10, 21), date(2026, 4, 12)),
 }
+
+# NBA Cup championship game dates. These games do not count in the
+# standings. Quarterfinals and semifinals are other dates and stay.
+# The row date is the US game date.
+# 2023-12-09 Lakers vs Pacers: https://www.nba.com/news/2023-in-season-tournament-championship
+# 2024-12-17 Bucks at Thunder, ESPN event 401734908.
+# 2025-12-16 Spurs at Knicks, ESPN event 401809839, BDL game 20377171
+# in tests/fixtures/bdl/games__season2025_ist_page1.json.
+NBA_CUP_CHAMPIONSHIP_DATES: tuple[date, ...] = (
+    date(2023, 12, 9),
+    date(2024, 12, 17),
+    date(2025, 12, 16),
+)
 
 # Games on this date belong to 2026-27. The season integer 2026 is the same ban.
 FIRST_EXCLUDED_DATE = date(2026, 10, 1)
@@ -164,6 +183,7 @@ class MultiseasonSplit:
     excluded_not_regular: pd.DataFrame
     excluded_not_pregame: pd.DataFrame
     ignored_before_window: pd.DataFrame
+    excluded_cup_championship: pd.DataFrame
 
     def folds(self) -> tuple[ScoreFold, ScoreFold]:
         """Return the validation fold and the test fold, in that order."""
@@ -440,38 +460,12 @@ def _shifted_last10(row: Mapping[str, object], market: str) -> bool:
 
 
 def _books_from_quotes(cell: object) -> list[dict[str, object]] | None:
-    """Parse one quote cell. None means the row has no quote payload.
+    """Parse one quote cell with the study path's parser.
 
-    A list of book objects is used as-is. A JSON string is parsed. A
-    missing cell is a skip, not a stored American price.
+    A list and a JSON string are the same payload. A null or blank cell
+    is no payload. The caller skips that row.
     """
-    if cell is None:
-        return None
-    if isinstance(cell, str):
-        text = cell.strip()
-        if not text:
-            return None
-        try:
-            parsed: object = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise MultiseasonError("a prop book quote cell is not JSON") from exc
-    elif isinstance(cell, list):
-        parsed = cell
-    else:
-        try:
-            if pd.isna(cell):
-                return None
-        except TypeError:
-            pass
-        raise MultiseasonError("a prop book quote cell is not a list")
-    if not isinstance(parsed, list):
-        raise MultiseasonError("a prop book quote cell is not a list")
-    books: list[dict[str, object]] = []
-    for item in parsed:
-        if not isinstance(item, dict):
-            raise MultiseasonError("a prop book quote is not an object")
-        books.append(item)
-    return books
+    return _quotes_from_cell(cell)
 
 
 def _bet_line(row: Mapping[str, object]) -> float:
@@ -553,7 +547,7 @@ def _fallback_choice() -> dict[str, object]:
     return {
         "margin": 0.0,
         "used_fallback": True,
-        "grid": [],
+        "grid": [0.0],
         "rows": "train",
         "rule": "no validation row chose a margin",
         "hit_grid_edge": False,
@@ -854,6 +848,10 @@ def split_multiseason(frame: pd.DataFrame, *, league: str = "nba") -> Multiseaso
     ignored = work.loc[before_window]
     later = work.loc[~before_window]
     regular = later["season_type"].astype(str) == HEADLINE_SEASON_TYPE
+    cup_final = regular & later["_date"].isin(NBA_CUP_CHAMPIONSHIP_DATES)
+    excluded_cup = later.loc[cup_final]
+    later = later.loc[~cup_final]
+    regular = later["season_type"].astype(str) == HEADLINE_SEASON_TYPE
     excluded_not_regular = later.loc[~regular]
     rest = later.loc[regular]
     pregame = rest["info_source"].astype(str) == HEADLINE_INFO_SOURCE
@@ -883,6 +881,7 @@ def split_multiseason(frame: pd.DataFrame, *, league: str = "nba") -> Multiseaso
         excluded_not_regular=_public(excluded_not_regular),
         excluded_not_pregame=_public(excluded_not_pregame),
         ignored_before_window=_public(ignored),
+        excluded_cup_championship=_public(excluded_cup),
     )
 
 
@@ -1113,6 +1112,7 @@ def run_multiseason(
     assert_frame_season_span(frame)
     names = line_free_feature_names()
     assert_line_free_features(names)
+    _warn_seasons_without_quote_columns(frame)
     split = split_multiseason(frame)
     if split.validation.empty or split.test.empty:
         raise MultiseasonError(
@@ -1140,6 +1140,8 @@ def run_multiseason(
         "dataset_export_command": mask_command_string(DOCUMENTED_EXPORT_COMMAND),
         "split_choice": "train_2020_21_through_2023_24_validate_2024_25_test_2025_26_once",
         "split": _split_summary(split),
+        "excluded_cup_championship_rows": int(len(split.excluded_cup_championship)),
+        "excluded_cup_championship_by_date": _cup_championship_counts(split.excluded_cup_championship),
         "features": list(names),
         "feature_count": len(names),
         "features_actually_fit": list(fitted.features_actually_fit),
@@ -1161,6 +1163,61 @@ def run_multiseason(
     return {"predictions": records, "provenance": provenance}
 
 
+def _quote_payload_present(value: object) -> bool:
+    """True when a cell has a quote list. A null or blank cell does not."""
+    if isinstance(value, list):
+        return True
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return False
+    try:
+        if pd.isna(value):
+            return False
+    except (TypeError, ValueError):
+        pass
+    return True
+
+
+def _warn_seasons_without_quote_columns(frame: pd.DataFrame) -> None:
+    """Warn once when a season has no book-quote columns to price from."""
+    if "season" not in frame.columns:
+        return
+    seasons = sorted({_season_int(value) for value in frame["season"].tolist()})
+    names = [name for name in prop_book_quotes_column_names() if name in frame.columns]
+    if not names:
+        logger.warning(
+            "no prop book quote columns for seasons %s; those picks are unposted-line skips",
+            seasons,
+        )
+        return
+    missing: list[int] = []
+    for season in seasons:
+        season_rows = frame.loc[[_season_int(value) == season for value in frame["season"].tolist()]]
+        present = False
+        for name in names:
+            if any(_quote_payload_present(cell) for cell in season_rows[name].tolist()):
+                present = True
+                break
+        if not present:
+            missing.append(season)
+    if missing:
+        logger.warning(
+            "no prop book quote columns for seasons %s; those picks are unposted-line skips",
+            missing,
+        )
+
+
+def _cup_championship_counts(frame: pd.DataFrame) -> dict[str, int]:
+    """Player-game rows dropped on each NBA Cup championship date."""
+    counts = {day.isoformat(): 0 for day in NBA_CUP_CHAMPIONSHIP_DATES}
+    if frame.empty or "date" not in frame.columns:
+        return counts
+    for value in frame["date"].tolist():
+        key = _as_date(value).isoformat()
+        if key in counts:
+            counts[key] += 1
+    return counts
+
+
 def _split_summary(split: MultiseasonSplit) -> dict[str, object]:
     """Counts and date bounds for the three windows and the unused rows."""
     return {
@@ -1170,6 +1227,8 @@ def _split_summary(split: MultiseasonSplit) -> dict[str, object]:
         "excluded_not_regular_rows": int(len(split.excluded_not_regular)),
         "excluded_not_pregame_rows": int(len(split.excluded_not_pregame)),
         "ignored_before_window_rows": int(len(split.ignored_before_window)),
+        "excluded_cup_championship_rows": int(len(split.excluded_cup_championship)),
+        "excluded_cup_championship_by_date": _cup_championship_counts(split.excluded_cup_championship),
     }
 
 
