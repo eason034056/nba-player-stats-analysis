@@ -957,9 +957,10 @@ def _decision_text(
             "Full-validation results on placeholder-stamped props are secondary."
         )
     else:
+        date_word = "game date" if subset_dates == 1 else "game dates"
         props = (
             f" Prop arms are not measurable. The real-opener window has {subset_dates} "
-            f"game dates and the rule needs at least {min_validation_dates}. "
+            f"{date_word} and the rule needs at least {min_validation_dates}. "
             "Full-validation results on placeholder-stamped props are secondary."
         )
     placeholder = placeholder + excluded + props
