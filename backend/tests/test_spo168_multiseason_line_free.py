@@ -228,8 +228,18 @@ def test_mae_vs_last10_uses_the_paired_rows_only() -> None:
         {"market": "player_double_double", "actual": 1, "predicted": 0.5, "naive_last10": 0.2},
     ]
     scored = mae_vs_last10(records)
-    assert scored["player_points"] == {"mae": 2.0, "naive_last10_mae": 1.5, "row_count": 2}
-    assert scored["player_rebounds"] == {"mae": 0.0, "naive_last10_mae": 2.0, "row_count": 1}
+    assert scored["player_points"] == {
+        "mae": 2.0,
+        "naive_last10_mae": 1.5,
+        "row_count": 2,
+        "last5_fallback_row_count": 0,
+    }
+    assert scored["player_rebounds"] == {
+        "mae": 0.0,
+        "naive_last10_mae": 2.0,
+        "row_count": 1,
+        "last5_fallback_row_count": 0,
+    }
     assert "player_double_double" not in scored
     assert scored["player_assists"]["row_count"] == 0
     assert scored["player_assists"]["mae"] is None
@@ -356,12 +366,23 @@ def test_trainer_writes_predictions_mae_and_redacted_provenance(tmp_path: Path) 
         if row["market"] == "player_points" and row["fold"] == "validation"
     ]
     assert [row["predicted"] for row in points] == [10.0, 10.0]
+    assert [row["naive_window"] for row in points] == ["last10", "last10"]
     assert [row["evaluation_line"] for row in points] == [22.5, 22.5]
     assert all(row["line_is_feature"] is False for row in result["predictions"])
     validation_mae = provenance["mae_vs_last10"]["validation"]["player_points"]
     test_mae = provenance["mae_vs_last10"]["test"]["player_points"]
-    assert validation_mae == {"mae": 4.0, "naive_last10_mae": 1.0, "row_count": 2}
-    assert test_mae == {"mae": 10.0, "naive_last10_mae": 2.0, "row_count": 1}
+    assert validation_mae == {
+        "mae": 4.0,
+        "naive_last10_mae": 1.0,
+        "row_count": 2,
+        "last5_fallback_row_count": 0,
+    }
+    assert test_mae == {
+        "mae": 10.0,
+        "naive_last10_mae": 2.0,
+        "row_count": 1,
+        "last5_fallback_row_count": 0,
+    }
     assert provenance["line_class_counts"]["test"] == {
         "placeholder_first_seen_by_t": 1,
         "real_opener": 1,
@@ -608,15 +629,113 @@ def _form_stat(game_id: int, game_date: date, pts: int) -> StatRecord:
 
 
 def test_last5_fallback_is_not_the_pregame_last10() -> None:
-    """A last-5 fill-in is not the shifted last-10, so the MAE refuses it."""
+    """A shifted last-5 fallback is scored, and the window label is last5.
+
+    Seven earlier games score 10. Last-10 is empty because the played
+    window is shorter than 10. Last-5 is 10, and the current game (30) is
+    not inside it. That row is one validation points row. The other
+    validation points row still uses last-10, so the fallback count is 1.
+    """
+    history = [_form_stat(index, date(2024, 1, index), 10) for index in range(1, 8)]
+    target = _form_stat(20, date(2024, 1, 20), 30)
+    game = GameRecord(
+        league="nba",
+        bdl_game_id=20,
+        season=2023,
+        game_date=date(2024, 1, 20),
+        datetime_utc=None,
+        season_type="regular_season",
+        home_team_id=1,
+    )
+    built = features_for_target(history + [target], target, game)
+    assert built["pts_last_10"] is None
+    assert built["pts_last_5"] == 10.0
     rows = _legal_rows()
     for row in rows:
         if row["bdl_game_id"] != 5:
             continue
-        row["pts_last_10"] = None
-        row["pts_last_5"] = 4
+        row["pts_last_10"] = built["pts_last_10"]
+        row["pts_last_5"] = built["pts_last_5"]
+    result = run_multiseason(pd.DataFrame(rows))
+    points = [
+        row
+        for row in result["predictions"]
+        if row["market"] == "player_points" and row["bdl_game_id"] == 5
+    ]
+    assert len(points) == 1
+    assert points[0]["naive_window"] == "last5"
+    assert points[0]["naive_last10"] == 10.0
+    assert points[0]["last10_pregame"] is False
+    block = result["provenance"]["mae_vs_last10"]["validation"]["player_points"]
+    assert block["last5_fallback_row_count"] == 1
+    assert block["row_count"] == 2
+    other = [
+        row
+        for row in result["predictions"]
+        if row["market"] == "player_points" and row["bdl_game_id"] == 6
+    ]
+    assert other[0]["naive_window"] == "last10"
+    assert other[0]["last10_pregame"] is True
+
+
+def test_unshifted_last5_still_raises() -> None:
+    """A last-5 number that is not the shifted window still raises.
+
+    The column is the earlier-games mean, 8. The stored baseline is the
+    current game's points, 30. That pair is leakage. The last-5 shift
+    check has to reject it.
+    """
     with pytest.raises(MultiseasonError, match="shifted pre-game"):
-        run_multiseason(pd.DataFrame(rows))
+        mae_vs_last10(
+            [
+                {
+                    "market": "player_points",
+                    "actual": 30,
+                    "predicted": 10,
+                    "naive_last10": 30,
+                    "naive_window": "last5",
+                    "last10_pregame": False,
+                    "pts_last_10": None,
+                    "pts_last_5": 8.0,
+                }
+            ]
+        )
+
+
+def test_both_empty_windows_are_left_out_of_both_means() -> None:
+    """A row with no last-10 and no last-5 is not in either mean.
+
+    The paired row is the only one in the MAE. Filling the empty baseline
+    with zero would change both numbers.
+    """
+    scored = mae_vs_last10(
+        [
+            {
+                "market": "player_points",
+                "actual": 14,
+                "predicted": 10,
+                "naive_last10": None,
+                "naive_window": None,
+                "last10_pregame": False,
+                "pts_last_10": None,
+                "pts_last_5": None,
+            },
+            {
+                "market": "player_points",
+                "actual": 12,
+                "predicted": 11,
+                "naive_last10": 10,
+                "naive_window": "last10",
+                "last10_pregame": True,
+            },
+        ]
+    )
+    assert scored["player_points"] == {
+        "mae": 1.0,
+        "naive_last10_mae": 2.0,
+        "row_count": 1,
+        "last5_fallback_row_count": 0,
+    }
 
 
 def test_mae_vs_last10_uses_a_window_that_excludes_the_current_game() -> None:
