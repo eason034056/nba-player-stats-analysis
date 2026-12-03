@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.services.daily_analysis import read_tier
@@ -26,12 +28,31 @@ def test_leftover_sportsdata_env_is_ignored(monkeypatch):
     assert not hasattr(loaded, "cache_ttl_projections")
 
 
-def test_missing_projection_adds_zero_and_stays_in_unit_interval():
+def test_missing_projection_adds_zero_and_stays_in_unit_interval(tmp_path, monkeypatch):
     """Removing the projection term adds 0; other weights are not renormalized.
 
     combined_probability stays inside (0, 1). A known edge changes only the
     projection adjustment. Out still blocks; a null injury_status does not.
+    The blend uses the number only when the record says this market is eligible.
     """
+    record = {
+        "nba": {
+            "player_points": {
+                "eligible": True,
+                "evidence": {
+                    "ticket_id": "SPO-164",
+                    "hit_rate": 0.57,
+                    "roi": 0.04,
+                    "ci": [0.51, 0.63],
+                    "n_dates": 40,
+                },
+                "recorded_at": "2026-12-02T03:38:00Z",
+            }
+        }
+    }
+    path = tmp_path / "open.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setenv("MODEL_ELIGIBILITY_PATH", str(path))
     shared = dict(
         side="over",
         line=24.5,
@@ -41,6 +62,8 @@ def test_missing_projection_adds_zero_and_stays_in_unit_interval():
         history_rate=0.62,
         opponent_rank=8,
         opponent_position_rank=None,
+        league="nba",
+        market="player_points",
     )
     _signals_missing, missing_p, missing_adj = build_nba_signals(
         projected_value=None, injury_status=None, **shared

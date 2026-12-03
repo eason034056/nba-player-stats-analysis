@@ -58,7 +58,7 @@ class TopRead(BaseModel):
     - market: Odds API market key (player_points), not the CSV metric (points)
     - side: Stored direction, over or under
     - line: Modal bookmaker line
-    -     probability: Chosen-side historical rate, from 0 to 1
+    - probability: Chosen-side historical rate, from 0 to 1
     """
 
     model_config = ConfigDict(protected_namespaces=())
@@ -772,12 +772,13 @@ class DailyPick(BaseModel):
 
     # --- SPO-112 signal verdicts (self-contained; leave this block intact) ---
     # Separate from `probability` and from `tier`, `p_over`, and `p_under`.
-    # Picks carry four signals. The projection slot is omitted.
+    # Picks carry four signals. A projection slot is added only when the
+    # eligibility record allows the model number.
     signals: list[PickSignal] | None = Field(
         default=None,
         description=(
             "Signal verdicts in a fixed order. The projection slot is "
-            "omitted until a model writes one."
+            "included only when the eligibility record allows the number."
         ),
     )
     combined_probability: float | None = Field(
@@ -1042,8 +1043,8 @@ class PropRead(BaseModel):
     signals: Optional[List[PickSignal]] = Field(
         default=None,
         description=(
-            "Signals for side. The projection slot is omitted. "
-            "Null when side is null"
+            "Signals for side. The projection slot is included only when "
+            "the eligibility record allows the number. Null when side is null"
         ),
     )
     model_gate: str = Field(

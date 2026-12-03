@@ -4,11 +4,12 @@
 props. The lines stay on the props route, which is a snapshot read. A
 read also starts from that snapshot: the modal line, the book prices at
 that line, and nothing from The Odds API. History comes from the NBA
-game log. The projection signal is omitted.
+game log. The projection signal is included only when the eligibility
+record allows the number.
 
 ``combined_probability`` is ``build_nba_signals``. This module does not
-change that math. There is no projection cache read. The projection
-signal is omitted. Defense ranks, when the player's club is in the
+change that math. There is no projection cache read. A cached read is
+checked against the record again before it is returned. Defense ranks, when the player's club is in the
 event, come from the NBA game log.
 
 NBA injury status comes from Redis key ``injuries:nba:latest``. The
@@ -35,7 +36,11 @@ from app.models.schemas import (
     EventReadsResponse,
     PropRead,
 )
-from app.services.model_eligibility import gate_model_projection
+from app.services.model_eligibility import (
+    ELIGIBLE_REASON,
+    gate_model_projection,
+    market_closed_after_cache,
+)
 from app.services.bulk_props import (
     BulkPropsQueryFailed,
     BulkPropsStoreUnavailable,
@@ -59,6 +64,7 @@ from app.services.pick_signals import (
     american_pairs_at_line,
     build_nba_signals,
     no_vig_consensus,
+    omit_projection_signal,
 )
 logger = logging.getLogger(__name__)
 
@@ -312,16 +318,28 @@ def _read_for_player(
     away_team: str | None,
     injury_entries: list[dict[str, Any]] | None = None,
     projected_value: float | None = None,
+    league: str = "nba",
 ) -> PropRead:
     """Build one read. The player is returned even when every score is null.
 
     ``projected_value`` is a raw model number. It reaches the blend only
-    when ``gate_model_projection`` says this market is eligible. The
-    checked-in record marks every market ineligible, so the blend sees
-    no projection. ``model_gate`` on the read says why.
+    when ``gate_model_projection`` says ``league`` and this market are
+    eligible. The checked-in record marks every market ineligible, so
+    the blend sees no projection. ``model_gate`` on the read says why.
+    ``league`` is the caller's league. The NBA route passes ``nba``.
+
+    Args:
+        market: Odds market key.
+        player: Posted player and the modal line.
+        csv_service: History service.
+        home_team: Home club on the snapshot, or None.
+        away_team: Away club on the snapshot, or None.
+        injury_entries: Fresh injury rows, or None.
+        projected_value: Raw model number, or None.
+        league: League key on the eligibility record.
     """
     gated = gate_model_projection(
-        "nba",
+        league,
         market,
         projected_value=projected_value,
         line=player.line,
@@ -376,6 +394,8 @@ def _read_for_player(
         opponent_rank=ranks["opponent_rank"],
         opponent_position_rank=ranks["opponent_position_rank"],
         injury_status=injury_status,
+        league=league,
+        market=market,
     )
     return PropRead(
         player=player.player,
@@ -396,6 +416,7 @@ def assemble_event_reads(
     market: str | None = None,
     csv_service: Any | None = None,
     injury_entries: list[dict[str, Any]] | None = None,
+    league: str = "nba",
 ) -> EventReadsResponse:
     """Build one read per posted player. No I/O of its own besides the CSV service.
 
@@ -413,6 +434,8 @@ def assemble_event_reads(
         injury_entries: Fresh rows from ``injuries:nba:latest``. None
             leaves every injury word unset. This function does not read
             Redis and does not call BALLDONTLIE.
+        league: League key passed into the eligibility record. The NBA
+            route passes ``nba``.
 
     Returns:
         The reads payload. ``source`` is ``"snapshot"``.
@@ -435,6 +458,7 @@ def assemble_event_reads(
                     home_team=home_team,
                     away_team=away_team,
                     injury_entries=injury_entries,
+                    league=league,
                 )
             )
     return EventReadsResponse(
@@ -446,11 +470,54 @@ def assemble_event_reads(
     )
 
 
+def _regate_cached_read(read: PropRead, league: str) -> PropRead:
+    """Re-apply the eligibility record to one cached event read.
+
+    PropRead has no projection field. The blend is the only place a
+    model number can still be hiding. When the cached read was eligible
+    and the record is no longer eligible, that blend is dropped. A
+    projection slot is dropped whenever the market is not eligible.
+
+    Args:
+        read: One read from a cached payload.
+        league: League of the request that read the cache.
+
+    Returns:
+        A copy. The input read is not mutated.
+    """
+    gated = gate_model_projection(league, read.market, line=read.line)
+    update: dict[str, Any] = {"model_gate": gated.model_gate}
+    if gated.model_gate != ELIGIBLE_REASON:
+        update["signals"] = omit_projection_signal(read.signals)
+    if market_closed_after_cache(read.model_gate, gated.model_gate):
+        update["combined_probability"] = None
+        update["tier"] = None
+    return read.model_copy(update=update)
+
+
+def _regate_cached_event_reads(
+    response: EventReadsResponse,
+    league: str,
+) -> EventReadsResponse:
+    """Re-gate every read on a cached event-reads response.
+
+    Args:
+        response: Payload just read from Redis.
+        league: League of the request.
+
+    Returns:
+        A copy whose reads follow the record as it is now.
+    """
+    reads = [_regate_cached_read(read, league) for read in response.reads]
+    return response.model_copy(update={"reads": reads})
+
+
 async def get_event_reads(
     event_id: str,
     *,
     market: str | None = None,
     csv_service: Any | None = None,
+    league: str = "nba",
 ) -> EventReadsResponse:
     """Return a read for every posted player on one NBA event.
 
@@ -458,15 +525,21 @@ async def get_event_reads(
     ``odds_line_snapshots`` capture. Do not call the Odds API on a hit,
     a miss, a cache failure, or a database failure. An empty capture is
     cached too, so a cold event cannot become a live quote. This does
-    not read a projection cache. It does read the NBA injury snapshot
-    from Redis when the reads payload is built. That read never calls
-    BALLDONTLIE. A missing or stale snapshot logs one warning inside
-    the loader and leaves ``combined_probability`` unchanged.
+    not read a projection cache. A cache hit is checked against the
+    eligibility record before it is returned. A market closed after
+    the write drops a blend that was stored while the market was
+    eligible. It does read the NBA injury snapshot from Redis when
+    the reads payload is built. That read never calls BALLDONTLIE.
+    A missing or stale snapshot logs one warning inside the loader
+    and leaves ``combined_probability`` unchanged.
 
     Args:
         event_id: Well-formed event id. The route checks the shape.
         market: One snapshot market key, or None for every stored market.
         csv_service: History service override, used by tests.
+        league: League key for the eligibility record. The NBA route
+            passes ``nba``. A cached payload is checked against that
+            league again before it is returned.
 
     Returns:
         Reads payload. ``source`` is ``"snapshot"``.
@@ -481,9 +554,11 @@ async def get_event_reads(
     cached = await cache_service.get(key)
     if cached is not None:
         try:
-            return EventReadsResponse.model_validate(cached)
+            payload = EventReadsResponse.model_validate(cached)
         except ValidationError:
             logger.warning("Ignoring unreadable event-reads cache entry %s", key)
+        else:
+            return _regate_cached_event_reads(payload, league)
 
     if not db_service.is_connected:
         raise BulkPropsStoreUnavailable(
@@ -505,6 +580,7 @@ async def get_event_reads(
         market=market,
         csv_service=csv_service,
         injury_entries=injury_entries,
+        league=league,
     )
     await cache_service.set(
         key,

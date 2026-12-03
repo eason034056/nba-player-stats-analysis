@@ -1,8 +1,7 @@
 """QA gaps for SPO-165. No network. No hand-typed odds body.
 
-Cases the PR tests already cover are not repeated. An xfail here is a
-gap: the assertion is the behavior the gate should have, and the test
-fails because the current code does not do that.
+Cases the PR tests already cover are not repeated. Each assertion is
+the behavior the gate has to have.
 """
 
 from __future__ import annotations
@@ -144,10 +143,6 @@ def test_unreadable_file_is_ineligible_and_does_not_raise(tmp_path: Path):
     assert gated.projected_value is None
 
 
-@pytest.mark.xfail(
-    reason="A failed read is cached by path, mtime_ns, and size. chmod does not change those, so a file that is readable again stays unreadable.",
-    strict=True,
-)
 def test_chmod_back_to_readable_is_seen_without_a_new_mtime(tmp_path: Path):
     path = _write(tmp_path / "secret.json", _nba_points(_OPEN))
     path.chmod(0)
@@ -182,10 +177,6 @@ def test_same_mtime_with_a_new_size_reloads(tmp_path: Path):
     assert decision.reason == NO_RECORDED_EDGE
 
 
-@pytest.mark.xfail(
-    reason="The load cache key is path + mtime_ns + size. A same-length rewrite that keeps mtime_ns still returns the previous document, including eligible=true.",
-    strict=True,
-)
 def test_same_mtime_and_same_size_rewrite_is_not_served_stale(tmp_path: Path):
     opened = json.dumps(_nba_points(_OPEN))
     closed = json.dumps(_nba_points(_CLOSED))
@@ -206,10 +197,6 @@ def test_same_mtime_and_same_size_rewrite_is_not_served_stale(tmp_path: Path):
     assert gated.projected_value is None
 
 
-@pytest.mark.xfail(
-    reason="Required keys are checked with <=, so an otherwise valid true entry with an extra key stays eligible.",
-    strict=True,
-)
 def test_extra_keys_fail_closed(tmp_path: Path):
     entry = dict(_OPEN)
     entry["note"] = "not in the contract"
@@ -342,10 +329,6 @@ def test_wnba_daily_analysis_is_rejected_before_the_gate():
         asyncio.run(service.run_daily_analysis(date="2026-03-30", league="wnba"))
 
 
-@pytest.mark.xfail(
-    reason="A daily-picks cache hit is returned as stored. The gate does not run again, so a number written while the market was open survives after the file is closed, until the 15 minute TTL.",
-    strict=True,
-)
 def test_cached_daily_pick_is_regated_when_the_file_is_closed(monkeypatch):
     pick = _points_pick(None).model_copy(
         update={
@@ -383,10 +366,6 @@ def test_cached_daily_pick_is_regated_when_the_file_is_closed(monkeypatch):
     assert result.picks[0].model_gate == NO_RECORDED_EDGE
 
 
-@pytest.mark.xfail(
-    reason="Event-reads cache hits return the stored payload for 60 seconds and do not re-read the eligibility file.",
-    strict=True,
-)
 def test_cached_event_read_reason_follows_the_file(monkeypatch):
     cached = EventReadsResponse(
         event_id="evt",

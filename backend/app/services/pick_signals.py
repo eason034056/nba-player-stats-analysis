@@ -4,11 +4,11 @@ NBA picks receive four signals, in a fixed order. A missing input for
 one of those signals sets ``value`` and ``verdict`` to None. It is not
 neutral, and it adds nothing to the log-odds blend.
 
-There is no projection source until the ML model ships, so the
-projection slot is omitted. It is not serialized as null. A market,
-last-10, history, or defense input that exists and fails at runtime
-still serializes as null. ``combined_probability`` already treats a
-missing projection as zero, and dropping the slot does not change it.
+The projection slot is included only when the eligibility record
+allows that number. Otherwise the slot is omitted. It is not
+serialized as null. A market, last-10, history, or defense input that
+exists and fails at runtime still serializes as null.
+``combined_probability`` treats a missing projection as zero.
 
 Every rule is relative to the pick's side (over or under).
 
@@ -32,6 +32,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Sequence
 
 from app.models.schemas import PickSignal
+from app.services.model_eligibility import gate_model_projection
 from app.services.pick_signal_constants import (
     ADJUSTMENT_CAP,
     DEFENSE_RANK_MIDPOINT,
@@ -67,7 +68,7 @@ SIGNAL_SPECS: tuple[tuple[str, str], ...] = (
     ("history", "All-game hit rate"),
     ("defense", "Opponent defense"),
 )
-# Kept for the model that will put this slot back on the list.
+# Included on the signal list only when the record allows the number.
 PROJECTION_SIGNAL_SPEC: tuple[str, str] = ("projection", "Projection")
 
 _INJURY_BLOCK = frozenset({"out"})
@@ -506,6 +507,23 @@ def resolve_market_probability(
     return side_probability(no_vig_consensus(pairs), side)
 
 
+def omit_projection_signal(
+    signals: Sequence[PickSignal] | None,
+) -> list[PickSignal] | None:
+    """Drop the projection slot. Other signals stay in order.
+
+    Args:
+        signals: Signal list from a pick or a read. None stays None.
+
+    Returns:
+        The same list without a ``projection`` key, or None.
+    """
+    if signals is None:
+        return None
+    key = PROJECTION_SIGNAL_SPEC[0]
+    return [signal for signal in signals if signal.key != key]
+
+
 def build_nba_signals(
     *,
     side: str,
@@ -519,16 +537,21 @@ def build_nba_signals(
     opponent_rank: float | None = None,
     opponent_position_rank: float | None = None,
     injury_status: str | None = None,
+    league: str | None = None,
+    market: str | None = None,
 ) -> tuple[list[PickSignal], float | None, float | None]:
-    """Build the four emitted signals, the calibrated probability, and the pre-Platt total.
+    """Build the signals, the calibrated probability, and the pre-Platt total.
 
-    The projection slot is not in the list. ``projected_value`` still
-    feeds ``projection_adjustment`` when a caller passes one, which is
-    what keeps ``combined_probability`` on the same formula. Production
-    passes None, and that term is zero. The third value is the clipped
-    adjustment total before Platt. Walk-forward stores it so Platt can
-    be refit without another pass over the features. It is None when
-    the side is not over or under.
+    ``projected_value`` reaches the blend only when
+    ``gate_model_projection`` says ``league`` and ``market`` are eligible.
+    A missing league, a missing market, or a closed record drops the
+    number here. Callers do not get to skip that check. When the number
+    is used, the projection slot is appended after the four fixed
+    signals. When it is not used, the slot is absent.
+
+    The third value is the clipped adjustment total before Platt.
+    Walk-forward stores it so Platt can be refit without another pass
+    over the features. It is None when the side is not over or under.
 
     Args:
         side: ``over`` or ``under``.
@@ -540,21 +563,23 @@ def build_nba_signals(
             explicitly; this function never substitutes 0.5 on its own.
         last10_values: Exactly 10 non-DNP values, or None when 10 are not available.
         history_rate: Published side rate (``DailyPick.probability``).
-        projected_value: Model projection for this metric. None when no model has written one.
-            Serving paths must pass a value already returned by
-            ``gate_model_projection``. This function does not read the
-            eligibility record.
+        projected_value: Raw model number for this metric. None when no
+            model wrote one. This function reads the eligibility record
+            before the number can change the blend.
         opponent_rank: Overall defense rank. Used only when the position rank is missing.
         opponent_position_rank: Defense rank versus the player's position. Preferred.
         injury_status: Out forces the combined probability to None.
-            Doubtful does not. The four emitted signals are still returned.
+            Doubtful does not. The four fixed signals are still returned.
+        league: League key on the eligibility record. None is unknown.
+        market: Odds market key on the eligibility record. None is unknown.
 
     Returns:
-        ``(signals, combined_probability, adjustment_total)``. ``signals``
-        has the keys in ``SIGNAL_SPECS`` order. ``projection`` is absent.
+        ``(signals, combined_probability, adjustment_total)``. The first
+        four keys follow ``SIGNAL_SPECS``. ``projection`` is last, and
+        only when the record allowed the number.
     """
     threshold = _finite(line)
-    market = resolve_market_probability(
+    fair = resolve_market_probability(
         side=side,
         line=threshold,
         player_name=player_name,
@@ -575,14 +600,23 @@ def build_nba_signals(
         and threshold is not None
     ):
         hits = strict_hits(finite_window, threshold, side)
-    edge = directional_edge(projected_value, threshold, side)
+    gated = gate_model_projection(
+        league,
+        market,
+        projected_value=projected_value,
+        line=threshold,
+    )
+    used = gated.projected_value
+    edge = directional_edge(used, threshold, side)
     rank = defense_rank(opponent_position_rank, opponent_rank)
     signals = [
-        market_signal(market),
+        market_signal(fair),
         last10_signal(hits),
         history_signal(history_rate),
         defense_signal(rank, side),
     ]
+    if used is not None:
+        signals.append(projection_signal(used, edge))
     if side not in ("over", "under"):
         return signals, None, None
     total = adjustment_total(
@@ -594,7 +628,7 @@ def build_nba_signals(
     )
     combined = combined_probability(
         side=side,
-        market_probability=market,
+        market_probability=fair,
         adjustment=total,
         injury_status=injury_status,
     )

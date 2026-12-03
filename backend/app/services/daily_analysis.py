@@ -46,7 +46,12 @@ from app.services.prob import (
 )
 from app.services.cache import cache_service
 from app.services.defense_ranks import defense_fields
-from app.services.model_eligibility import gate_model_projection, is_model_eligible
+from app.services.model_eligibility import (
+    ELIGIBLE_REASON,
+    gate_model_projection,
+    is_model_eligible,
+    market_closed_after_cache,
+)
 from app.models.schemas import (
     AnalysisStats,
     DailyPick,
@@ -61,7 +66,11 @@ from app.services.nba_injuries import (
     match_injury_entry,
     matched_injury_words,
 )
-from app.services.pick_signals import build_nba_signals, injury_blocks_combined
+from app.services.pick_signals import (
+    build_nba_signals,
+    injury_blocks_combined,
+    omit_projection_signal,
+)
 
 
 # ==================== League routing (SPO-35) ====================
@@ -993,7 +1002,7 @@ class DailyAnalysisService:
                         f"✅ [{league_normalized.upper()}] Using cached analysis result: "
                         f"{date} (tz={tz_offset_minutes})"
                     )
-                    return cached
+                    return _regate_cached_daily(cached, league_normalized)
 
         print(f"🚀 [{league_normalized.upper()}] Starting daily analysis: {date}")
 
@@ -1554,8 +1563,9 @@ def _with_nba_signal_verdicts(
 ) -> DailyPick:
     """Attach the NBA signals on a pick.
 
-    The projection slot is omitted. A market, last-10, history, or
-    defense input that fails still serializes as null.
+    The projection slot is included only when the eligibility record
+    allows the number. A market, last-10, history, or defense input
+    that fails still serializes as null.
 
     The bookmaker list is the snapshot already fetched for this market.
     This does not request odds again and does not change how lines are grouped.
@@ -1578,6 +1588,8 @@ def _with_nba_signal_verdicts(
         opponent_rank=pick.opponent_rank,
         opponent_position_rank=pick.opponent_position_rank,
         injury_status=pick.injury_status,
+        league=league,
+        market=market_key_for_metric(pick.metric),
     )
     # Mutate the instance already appended to the pick list. model_copy
     # would leave the list holding the pre-signal object.
@@ -1628,9 +1640,64 @@ def _top_read_candidate_is_out(
     return injury_blocks_combined(status)
 
 
+def _regate_cached_pick(pick: DailyPick, league: str) -> DailyPick:
+    """Re-apply the eligibility record to one cached daily pick.
+
+    Projection fields are replaced with what the record allows now.
+    When the cached pick was eligible and the record is no longer
+    eligible, the stored blend was computed with the model allowed in,
+    so that blend and its tier are dropped. A projection slot left on
+    the signal list is dropped whenever the number is not allowed.
+
+    Args:
+        pick: One pick from a cached ``DailyPicksResponse``.
+        league: League of the request that read the cache.
+
+    Returns:
+        A copy. The input pick is not mutated.
+    """
+    market = market_key_for_metric(pick.metric)
+    gated = gate_model_projection(
+        league,
+        market,
+        projected_value=pick.projected_value,
+        projected_minutes=pick.projected_minutes,
+        line=pick.threshold,
+    )
+    update: dict[str, Any] = {
+        "has_projection": gated.has_projection,
+        "projected_value": gated.projected_value,
+        "projected_minutes": gated.projected_minutes,
+        "edge": gated.edge,
+        "model_gate": gated.model_gate,
+    }
+    if gated.model_gate != ELIGIBLE_REASON:
+        update["signals"] = omit_projection_signal(pick.signals)
+    if market_closed_after_cache(pick.model_gate, gated.model_gate):
+        update["combined_probability"] = None
+        update["tier"] = None
+    return pick.model_copy(update=update)
+
+
+def _regate_cached_daily(response: DailyPicksResponse, league: str) -> DailyPicksResponse:
+    """Re-gate every pick on a cached daily-picks response.
+
+    Args:
+        response: Payload just read from Redis.
+        league: League of the request.
+
+    Returns:
+        A copy whose picks follow the record as it is now.
+    """
+    picks = [_regate_cached_pick(pick, league) for pick in response.picks]
+    return response.model_copy(update={"picks": picks})
+
+
 def best_top_reads(
     cached: Any,
     injury_entries: list[dict[str, Any]] | None = None,
+    *,
+    league: str = "nba",
 ) -> Dict[str, TopRead]:
     """Pick the highest-probability stored pick for each event.
 
@@ -1654,6 +1721,9 @@ def best_top_reads(
         cached: Daily-picks cache document, or anything that is not one.
         injury_entries: Fresh NBA injury rows, or None when the
             snapshot cannot be used. The default keeps the old choice.
+        league: League key on the eligibility record. The caller passes
+            the league of the cache it read. The default is the NBA
+            events route.
 
     Returns:
         Map of event_id to ``TopRead``. Empty when nothing is stored.
@@ -1695,7 +1765,7 @@ def best_top_reads(
             "side": side,
             "line": line,
             "probability": probability,
-            "model_gate": is_model_eligible("nba", market).reason,
+            "model_gate": is_model_eligible(league, market).reason,
         }
 
     return {
@@ -1761,6 +1831,8 @@ async def _read_top_read_injuries() -> list[dict[str, Any]] | None:
 async def load_stored_top_reads(
     date: str,
     tz_offset_minutes: int,
+    *,
+    league: str = "nba",
 ) -> Dict[str, TopRead]:
     """Read the NBA daily-picks cache and index it by event.
 
@@ -1777,14 +1849,20 @@ async def load_stored_top_reads(
         tz_offset_minutes: Same offset the events request used. Daily
             picks are cached per offset, and a different offset is a
             different local slate.
+        league: League of the daily-picks cache and of the eligibility
+            record. The NBA events route passes ``nba``.
 
     Returns:
         Best stored pick per event_id, after Out players are skipped.
     """
     cached = await cache_service.get(
-        daily_picks_cache_key("nba", date, tz_offset_minutes)
+        daily_picks_cache_key(league, date, tz_offset_minutes)
     )
-    return best_top_reads(cached, injury_entries=await _read_top_read_injuries())
+    return best_top_reads(
+        cached,
+        injury_entries=await _read_top_read_injuries(),
+        league=league,
+    )
 
 
 # Create a global service instance
