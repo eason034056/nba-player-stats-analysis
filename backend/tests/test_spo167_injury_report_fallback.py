@@ -229,8 +229,8 @@ def test_choose_newest_stored_file_at_or_before_t() -> None:
     moment = datetime(2024, 11, 14, 16, 0, tzinfo=ET)
     exact = report_slot(moment)
     known = {slot.url: "missing" for slot in candidate_slots(moment)}
-    newer = report_slot(exact.instant - timedelta(hours=1))
-    older = report_slot(exact.instant - timedelta(hours=3))
+    newer = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=1))
+    older = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=3))
     known[newer.url] = "stored"
     known[older.url] = "stored"
     choice = choose_posted_report(moment, known)
@@ -245,7 +245,7 @@ def test_choose_newest_stored_file_at_or_before_t() -> None:
 def test_later_file_only_is_a_miss() -> None:
     """A PDF posted after T is not a candidate, even when it is the only stored file."""
     moment = datetime(2024, 6, 1, 16, 0, tzinfo=ET)
-    later = report_slot(moment + timedelta(hours=3))
+    later = report_slot(moment.astimezone(UTC) + timedelta(hours=3))
     known = {slot.url: "missing" for slot in candidate_slots(moment)}
     known[later.url] = "stored"
     choice = choose_posted_report(moment, known)
@@ -262,7 +262,7 @@ def test_exact_slot_wins_when_it_is_stored() -> None:
     """A stored exact file is the choice. An earlier stored file is not used."""
     moment = datetime(2024, 11, 14, 19, 0, tzinfo=ET)
     exact = report_slot(moment)
-    earlier = report_slot(exact.instant - timedelta(hours=2))
+    earlier = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=2))
     choice = choose_posted_report(
         moment,
         {exact.url: "stored", earlier.url: "stored"},
@@ -281,7 +281,7 @@ def test_window_exhaustion_is_a_miss_and_stops() -> None:
     assert slots[0] == report_slot(moment)
     assert all(slot.instant.astimezone(UTC) <= moment.astimezone(UTC) for slot in slots)
     assert all(slot.instant.astimezone(UTC) >= floor for slot in slots)
-    outside = report_slot(slots[-1].instant - timedelta(microseconds=1))
+    outside = report_slot(slots[-1].instant.astimezone(UTC) - timedelta(microseconds=1))
     assert outside.instant.astimezone(UTC) < floor
     assert outside.url not in {slot.url for slot in slots}
     known = {slot.url: "missing" for slot in slots}
@@ -328,7 +328,7 @@ def test_unknown_exact_slot_is_probed_before_an_earlier_file() -> None:
     """The resolver does not skip ahead to an older stored file."""
     moment = datetime(2024, 1, 2, 18, 0, tzinfo=ET)
     exact = report_slot(moment)
-    earlier = report_slot(exact.instant - timedelta(hours=2))
+    earlier = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=2))
     choice = choose_posted_report(moment, {earlier.url: "stored"})
     assert choice.kind == "probe"
     assert choice.probe == exact
@@ -351,12 +351,12 @@ async def test_backfill_uses_fallback_and_keeps_the_exact_403(
 ) -> None:
     """The exact name 403s. The newest earlier PDF is stored. The row time is that PDF."""
     moment = datetime(2024, 11, 14, 16, 0, tzinfo=ET)
-    tip = _tip(moment + timedelta(hours=3))
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), tip, False)])
     exact = report_slot(decision_time(tip))
-    newer = report_slot(exact.instant - timedelta(hours=1))
-    older = report_slot(exact.instant - timedelta(hours=3))
-    after = report_slot(moment + timedelta(hours=2))
+    newer = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=1))
+    older = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=3))
+    after = report_slot(moment.astimezone(UTC) + timedelta(hours=2))
     bodies = {
         newer.filename: _pdf(_title(newer.instant)),
         older.filename: _pdf(_title(older.instant)),
@@ -396,9 +396,9 @@ async def test_backfill_never_fetches_a_file_after_t(
 ) -> None:
     """The only PDF is after T. The walk records a miss and does not request it."""
     moment = datetime(2024, 6, 1, 16, 0, tzinfo=ET)
-    tip = _tip(moment + timedelta(hours=3))
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
     await _prepare(scratch_conn, [(1, 2024, date(2024, 6, 1), tip, False)])
-    later = report_slot(moment + timedelta(hours=2))
+    later = report_slot(moment.astimezone(UTC) + timedelta(hours=2))
     clock = FakeClock()
     client, transport = _client(_by_name({later.filename: _pdf(_title(later.instant))}), clock)
     store = _store(tmp_path)
@@ -425,10 +425,10 @@ async def test_exact_file_is_the_only_request_when_it_exists(
 ) -> None:
     """A present exact file does not open earlier names."""
     moment = datetime(2024, 11, 14, 19, 0, tzinfo=ET)
-    tip = _tip(moment + timedelta(hours=3))
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), tip, False)])
     exact = report_slot(decision_time(tip))
-    earlier = report_slot(exact.instant - timedelta(hours=2))
+    earlier = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=2))
     bodies = {
         exact.filename: _pdf(_title(exact.instant)),
         earlier.filename: _pdf(_title(earlier.instant)),
@@ -458,10 +458,10 @@ async def test_window_exhaustion_records_a_miss(
 ) -> None:
     """A 24-hour run of 403s is a miss. The slot just outside the window is not requested."""
     moment = datetime(2024, 11, 15, 16, 0, tzinfo=ET)
-    tip = _tip(moment + timedelta(hours=3))
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 15), tip, False)])
     slots = candidate_slots(moment)
-    outside = report_slot(slots[-1].instant - timedelta(microseconds=1))
+    outside = report_slot(slots[-1].instant.astimezone(UTC) - timedelta(microseconds=1))
     clock = FakeClock()
     client, transport = _client(_by_name({}), clock)
     store = _store(tmp_path)
@@ -542,7 +542,7 @@ async def test_opening_night_2023_10_24(
 ) -> None:
     """11:30 AM and 1:30 PM are missing. The backfill uses 10:30 AM and skips 2:30 PM."""
     moment = datetime(2023, 10, 24, 13, 30, tzinfo=ET)
-    tip = _tip(moment + timedelta(hours=3))
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
     await _prepare(scratch_conn, [(1, 2023, date(2023, 10, 24), tip, False)])
     ten = report_slot(datetime(2023, 10, 24, 10, 30, tzinfo=ET))
     after = report_slot(datetime(2023, 10, 24, 14, 30, tzinfo=ET))
@@ -579,10 +579,10 @@ async def test_fallback_rerun_is_idempotent(
 ) -> None:
     """A second walk writes no rows and does not download a stored file or a recorded 403 again."""
     moment = datetime(2024, 11, 14, 16, 0, tzinfo=ET)
-    tip = _tip(moment + timedelta(hours=3))
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
     await _prepare(scratch_conn, [(1, 2024, date(2024, 11, 14), tip, False)])
     exact = report_slot(decision_time(tip))
-    chosen = report_slot(exact.instant - timedelta(hours=2))
+    chosen = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=2))
     bodies = {chosen.filename: _pdf(_title(chosen.instant))}
     clock = FakeClock()
     client, transport = _client(_by_name(bodies), clock)
@@ -626,7 +626,7 @@ async def test_fallback_pdf_rows_are_name_matched(
     recorded 403. The row stores the catalog id and a match method.
     """
     moment = datetime(2024, 11, 14, 16, 0, tzinfo=ET)
-    tip = _tip(moment + timedelta(hours=3))
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
     await upgrade(scratch_conn)
     await scratch_conn.execute(
         """
@@ -665,7 +665,7 @@ async def test_fallback_pdf_rows_are_name_matched(
         """
     )
     exact = report_slot(decision_time(tip))
-    chosen = report_slot(exact.instant - timedelta(hours=1))
+    chosen = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=1))
     body = _layout_b(
         f"Injury Report: {_title(chosen.instant)}",
         [
@@ -707,3 +707,129 @@ async def test_fallback_pdf_rows_are_name_matched(
     assert row is not None
     assert row["bdl_player_id"] == 88011
     assert row["match_method"] == "exact_team_season"
+
+
+def test_old_done_marker_without_slot_lines_is_still_finished(tmp_path: Path) -> None:
+    """A marker written before slot lines existed is still a finished date."""
+    from app.backfill.injury_reports import _is_done, _read_done
+
+    day = date(2024, 11, 14)
+    path = tmp_path / "_checkpoints" / "injury_reports" / "2024" / f"{day.isoformat()}.done"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "season=2024\ndate=2024-11-14\ngames=1\nfound=1\nmissing=0\nfailed=0\n",
+        encoding="utf-8",
+    )
+    assert _is_done(tmp_path, 2024, day) is True
+    note = _read_done(tmp_path, 2024, day)
+    assert note is not None
+    assert note.slots == ()
+
+
+def test_a_capped_walk_is_not_a_finished_miss() -> None:
+    """Hitting the step cap is not the same as every file in the window being missing."""
+    from app.backfill.injury_reports import DatePlan, _settled
+    from app.services.injury_report_slots import PostedChoice
+
+    slot = report_slot(datetime(2026, 6, 1, 18, 0, tzinfo=ET))
+    missing = Missing(
+        tag="missing",
+        url=slot.url,
+        status=403,
+        checked_at="",
+        sidecar_path=Path("sidecar"),
+        from_cache=False,
+    )
+    plan = DatePlan(date(2026, 6, 1), (), (slot,))
+    capped = PostedChoice(
+        kind="miss", exact=slot, chosen=None, report_at=None, probe=None, truncated=True
+    )
+    assert _settled(plan, {slot.url: missing}, {slot.url: capped}) is False
+    finished = PostedChoice(
+        kind="miss", exact=slot, chosen=None, report_at=None, probe=None, truncated=False
+    )
+    assert _settled(plan, {slot.url: missing}, {slot.url: finished}) is True
+
+
+@pytest.mark.asyncio
+async def test_a_title_after_t_is_not_ingested(
+    scratch_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """The file name is before T. The clock printed on the page is after T.
+
+    That page is not inserted, and the date is not marked done.
+    """
+    moment = datetime(2024, 11, 14, 16, 0, tzinfo=ET)
+    tip = _tip(moment.astimezone(UTC) + timedelta(hours=3))
+    await _prepare(scratch_conn, [(41, 2024, date(2024, 11, 14), tip, False)])
+    exact = report_slot(decision_time(tip))
+    chosen = report_slot(exact.instant.astimezone(UTC) - timedelta(hours=1))
+    body = _pdf(_title(moment.astimezone(UTC) + timedelta(hours=2)))
+    clock = FakeClock()
+    client, _transport = _client(_by_name({chosen.filename: body}), clock)
+    store = _store(tmp_path)
+    report = await run_injury_season(
+        scratch_conn,
+        season=2024,
+        store=store,
+        clock=clock,
+        client=client,
+        dry_run=False,
+        no_fetch=False,
+        restart=False,
+    )
+    assert report.rows_written == 0
+    assert await scratch_conn.fetchval("SELECT count(*) FROM nba_injury_report_rows") == 0
+    marker = store.root / "_checkpoints" / "injury_reports" / "2024" / "2024-11-14.done"
+    assert not marker.is_file()
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_block_does_not_stop_the_next_date(
+    scratch_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """An HTML 403 on one date's earlier name leaves that date open and still fetches the next date."""
+    first = datetime(2024, 11, 14, 16, 0, tzinfo=ET)
+    second = datetime(2024, 11, 15, 16, 0, tzinfo=ET)
+    first_tip = _tip(first.astimezone(UTC) + timedelta(hours=3))
+    second_tip = _tip(second.astimezone(UTC) + timedelta(hours=3))
+    await _prepare(
+        scratch_conn,
+        [
+            (51, 2024, date(2024, 11, 14), first_tip, False),
+            (52, 2024, date(2024, 11, 15), second_tip, False),
+        ],
+    )
+    blocked = report_slot(decision_time(first_tip))
+    probe = report_slot(blocked.instant.astimezone(UTC) - timedelta(microseconds=1))
+    later = report_slot(decision_time(second_tip))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        name = str(request.url).rsplit("/", 1)[-1]
+        if name == probe.filename:
+            return _cdn("html_403.meta.json")
+        if name == later.filename:
+            return _pdf_response(_pdf(_title(later.instant)))
+        return _cdn("missing.meta.json")
+
+    clock = FakeClock()
+    client, transport = _client(handler, clock)
+    store = _store(tmp_path)
+    report = await run_injury_season(
+        scratch_conn,
+        season=2024,
+        store=store,
+        clock=clock,
+        client=client,
+        dry_run=False,
+        no_fetch=False,
+        restart=False,
+    )
+    assert report.paused is True
+    assert report.pause_blocks_run is False
+    assert later.url in transport.urls
+    assert store.get(probe.url) is None
+    assert isinstance(store.get(blocked.url), Missing)
+    root = store.root / "_checkpoints" / "injury_reports" / "2024"
+    assert not (root / "2024-11-14.done").is_file()
+    assert (root / "2024-11-15.done").is_file()

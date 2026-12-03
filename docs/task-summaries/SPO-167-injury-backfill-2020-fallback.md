@@ -112,3 +112,19 @@ report_at None
 ## Progress notes (for the docs PR)
 
 SPO-167: injury backfill accepts 2020-21. A missing exact file falls back to the newest PDF at or before T, within 24 hours. The exact 403 is still stored. The live fetch flag stays off. No schema change. Full backend suite on throwaway Postgres 16 at 127.0.0.1:5441: 2300 passed, 17 skipped, 4 xfailed, 0 failed.
+
+## QA round (PR 152, after af86b69)
+
+The fallback step subtracted one microsecond from an Eastern instant. On 2026-03-08 at 03:00 EDT that missing minute becomes 07:59:59Z, which is after T (07:00Z). The walk stopped, the 01:45 AM file was never fetched, and the date was marked done as a miss. `candidate_slots` now steps with `cursor.instant.astimezone(UTC) - timedelta(microseconds=1)`, the same UTC walk as `_latest_mark`. A repeated filename (the fall-back hour) does not stop the walk.
+
+Other aware-Eastern additions and subtractions that choose a slot were moved to UTC in `test_spo167_injury_report_fallback.py` and `test_spo167_qa_review.py`. `decision_time` and `_latest_mark` were already UTC. No other production step subtracts a timedelta from an Eastern instant.
+
+A 404, an HTML 403, or a 5xx streak while probing an earlier file pauses that date only. The probe is not stored as missing, the date is not marked done, and the next run tries it again. Later dates in the season are still fetched, and later seasons still run. A pause on the exact-name batch still stops the run, because that is a block on the client, and the existing pause tests require it. Treating those errors as misses would record a file as absent and finish the day, which is the wrong outcome.
+
+If the 97-step cap is exhausted, `choose_posted_report` still returns `miss` for that short list, and `truncated` is true. `_settled` does not mark that date done.
+
+The done marker still starts with the count lines. Each slot then has `exact_at`, `chosen_at`, `report_at`, and `kind`, as UTC instants, not filenames. `_is_done` still means a non-empty readable file. `_read_done` returns an empty slot list for an older marker, and that date stays finished.
+
+A PDF whose title time is after every T that chose it is not ingested. That choice becomes a probe, so the date is not marked done.
+
+QA file `backend/tests/test_spo167_qa_review.py` is included. One assertion now names `Injury-Report_2026-03-08_03_45AM.pdf`. The original `endswith("03_45AM.pdf")` also rejected yesterday's 03:45 file, which is inside the 24-hour window. Full backend suite on the same throwaway server: 2392 passed, 17 skipped, 4 xfailed, 0 failed.

@@ -45,6 +45,11 @@ EARLIEST_SEASON_START_YEAR = 2020
 # evening and stops. A file after T is not a candidate.
 FALLBACK_WINDOW = timedelta(hours=24)
 
+# 24 hours of quarter-hour files is 96 names. One extra step reaches the
+# floor of the window. A walk that uses every step without reaching that
+# floor is truncated, not a finished miss.
+CANDIDATE_STEP_CAP = 97
+
 _SEASON = re.compile(r"(\d{4})(?:-(\d{2}|\d{4}))?")
 _HOUR_MARKS = frozenset({30})
 _MINUTE_MARKS = frozenset({0, 15, 30, 45})
@@ -248,6 +253,7 @@ class PostedChoice:
     chosen: SlotKey | None
     report_at: datetime | None
     probe: SlotKey | None
+    truncated: bool = False
 
 
 def candidate_slots(
@@ -276,16 +282,24 @@ def candidate_slots(
     floor = moment_utc - window
     found: list[SlotKey] = [exact]
     seen = {exact.url}
-    cursor = exact
-    # 24 hours of 15-minute files is 96 steps. One extra step finds the floor.
-    for _ in range(97):
-        earlier = report_slot(cursor.instant - timedelta(microseconds=1))
+    cursor_utc = exact.instant.astimezone(UTC)
+    # Subtract in UTC, the same way ``_latest_mark`` walks. Subtracting a
+    # microsecond from an Eastern instant at 03:00 on a spring-forward
+    # morning names 02:59, which does not exist. zoneinfo turns that into
+    # an instant after T, and the walk then stops.
+    for _ in range(CANDIDATE_STEP_CAP):
+        earlier = report_slot(cursor_utc - timedelta(microseconds=1))
         earlier_utc = earlier.instant.astimezone(UTC)
-        if earlier.url in seen or earlier_utc > moment_utc or earlier_utc < floor:
+        if earlier_utc > moment_utc or earlier_utc < floor:
             break
+        cursor_utc = earlier_utc
+        if earlier.url in seen:
+            # Fall-back repeats a wall clock and both copies share one
+            # filename. Keep stepping. Stopping here would drop the
+            # previous evening.
+            continue
         found.append(earlier)
         seen.add(earlier.url)
-        cursor = earlier
     return tuple(found)
 
 
@@ -348,4 +362,5 @@ def choose_posted_report(
         chosen=None,
         report_at=None,
         probe=None,
+        truncated=len(slots) == CANDIDATE_STEP_CAP + 1,
     )

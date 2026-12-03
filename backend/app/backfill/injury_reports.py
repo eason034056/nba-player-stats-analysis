@@ -38,7 +38,7 @@ import os
 import shutil
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import asyncpg
@@ -155,6 +155,7 @@ class SeasonCoverage:
     fetched_urls: tuple[str, ...]
     ingest_calls: int
     unchanged: int
+    pause_blocks_run: bool = True
 
 
 @dataclass(frozen=True)
@@ -249,7 +250,10 @@ def format_coverage(report: SeasonCoverage) -> str:
     ]
     if report.paused:
         reason = report.pause_reason or "fetcher paused"
-        lines.append(f"{label} paused: {reason}; later dates were not requested")
+        if report.pause_blocks_run:
+            lines.append(f"{label} paused: {reason}; later dates were not requested")
+        else:
+            lines.append(f"{label} paused: {reason}; that date was not finished")
     if report.missing_dates:
         listed = ",".join(day.isoformat() for day in report.missing_dates)
     else:
@@ -287,6 +291,82 @@ def _is_done(root: Path, season: int, game_date: date) -> bool:
     return len(payload) > 0
 
 
+@dataclass(frozen=True)
+class DoneSlotNote:
+    """One T slot written on a done marker. Instants, not filenames.
+
+    An old marker has no slot lines. ``_read_done`` then returns an empty
+    ``slots`` tuple and the date is still finished.
+    """
+
+    exact_at: str
+    chosen_at: str
+    report_at: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class DoneNote:
+    """A readable done marker. ``slots`` is empty when the file is pre-fallback."""
+
+    text: str
+    slots: tuple[DoneSlotNote, ...]
+
+
+def _read_done(root: Path, season: int, game_date: date) -> DoneNote | None:
+    """Read a done marker. Missing, empty, and unreadable files are None.
+
+    Lines this writer does not know are ignored. A marker from before
+    fallback info was added has the count lines only, and ``slots`` is
+    empty. That file still means the date is finished.
+    """
+    path = _done_path(root, season, game_date)
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if not text.strip():
+        return None
+    notes: list[DoneSlotNote] = []
+    for line in text.splitlines():
+        if not line.startswith("slot "):
+            continue
+        fields: dict[str, str] = {}
+        for part in line.split()[1:]:
+            key, sep, value = part.partition("=")
+            if sep:
+                fields[key] = value
+        notes.append(
+            DoneSlotNote(
+                exact_at=fields.get("exact_at", ""),
+                chosen_at=fields.get("chosen_at", ""),
+                report_at=fields.get("report_at", ""),
+                kind=fields.get("kind", ""),
+            )
+        )
+    return DoneNote(text=text, slots=tuple(notes))
+
+
+def _slot_line(slot: SlotKey, choice: PostedChoice | None) -> str:
+    """One marker line. The instant identifies the slot. The filename is not written."""
+    exact_at = slot.instant.astimezone(timezone.utc).isoformat()
+    chosen_at = ""
+    report_at = ""
+    kind = "unresolved"
+    if choice is not None:
+        kind = choice.kind
+        if choice.kind == "use" and choice.chosen is not None:
+            chosen_at = choice.chosen.instant.astimezone(timezone.utc).isoformat()
+            stamp = choice.report_at or choice.chosen.instant
+            report_at = stamp.astimezone(timezone.utc).isoformat()
+    return (
+        f"slot exact_at={exact_at} chosen_at={chosen_at} "
+        f"report_at={report_at} kind={kind}"
+    )
+
+
 def _mark_done(
     root: Path,
     season: int,
@@ -296,22 +376,30 @@ def _mark_done(
     found: int,
     missing: int,
     failed: int,
+    slots: Sequence[SlotKey] = (),
+    resolutions: dict[str, PostedChoice] | None = None,
 ) -> None:
     """Record that this date's T slots are stored or known missing.
 
     The bytes go to a sibling temp file in the same directory, then
-    ``os.replace`` publishes them. The payload is counts only.
+    ``os.replace`` publishes them. Counts stay on the first lines so an
+    older reader still sees them. Each slot then records the exact
+    instant, the chosen instant, ``report_at``, and the kind.
     """
     path = _done_path(root, season, game_date)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = (
-        f"season={season}\n"
-        f"date={game_date.isoformat()}\n"
-        f"games={games}\n"
-        f"found={found}\n"
-        f"missing={missing}\n"
-        f"failed={failed}\n"
-    ).encode("utf-8")
+    choices = resolutions or {}
+    lines = [
+        f"season={season}",
+        f"date={game_date.isoformat()}",
+        f"games={games}",
+        f"found={found}",
+        f"missing={missing}",
+        f"failed={failed}",
+    ]
+    for slot in slots:
+        lines.append(_slot_line(slot, choices.get(slot.url)))
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
     if not payload.strip():
         raise RuntimeError("done marker payload is empty")
     temporary = path.with_name(path.name + ".partial")
@@ -375,6 +463,10 @@ def _settled(
         if not isinstance(item, Missing) or choice is None:
             return False
         if choice.kind == "miss":
+            # A short list from the step cap is not the whole window.
+            # A file still inside 24 hours may exist past that list.
+            if choice.truncated:
+                return False
             continue
         if choice.kind == "use" and choice.chosen is not None:
             if isinstance(by_url.get(choice.chosen.url), Stored):
@@ -533,11 +625,12 @@ async def _fill_missing_slots(
         _note_known(known, url, item)
     requests_made = 0
     paused = False
+    date_paused = False
     pause_reason: str | None = None
     probe_urls: list[str] = []
 
     async def fetch_one(url: str) -> str | None:
-        nonlocal requests_made, paused, pause_reason
+        nonlocal requests_made, paused, date_paused, pause_reason
         probe_urls.append(url)
         one = await fetch_urls(
             [url],
@@ -554,6 +647,7 @@ async def _fill_missing_slots(
             _note_known(known, got.url, got)
         if one.paused:
             paused = True
+            date_paused = True
             if one.results:
                 pause_reason = _pause_reason(one.results[-1])
             else:
@@ -563,10 +657,13 @@ async def _fill_missing_slots(
         return known.get(url)
 
     for plan in plans:
-        if paused:
-            break
+        # A 404, an HTML 403, or a 5xx streak stops this date. It is not
+        # a missing file, so it is not recorded and the date is not done.
+        # The next date still walks. Stopping the whole run here would
+        # make one bad name block every later date on this run and the next.
+        date_paused = False
         for slot in plan.slots:
-            if paused:
+            if date_paused:
                 break
             item = by_url.get(slot.url)
             if isinstance(item, Stored):
@@ -645,6 +742,55 @@ async def _count_stored(
         outcome.rows_written,
         outcome.tag == "unchanged",
     )
+
+
+def _report_instant(stored: Stored) -> datetime | None:
+    """Title time of a stored PDF, or None when the file does not parse."""
+    parsed = parse_pdf(stored.path.read_bytes(), filename=stored.path.name)
+    if parsed.tag != "ok":
+        return None
+    return parsed.report_at
+
+
+def _drop_titles_after_t(
+    moments: dict[str, datetime],
+    by_url: dict[str, FetchResult],
+    resolutions: dict[str, PostedChoice],
+) -> set[str]:
+    """Skip a PDF whose title is after every decision time that chose it.
+
+    The filename can sit at or before T while the clock printed on the
+    page is later. Ingesting that page would store a report from after T.
+    The as-of read hides those rows, and this refuses them before the
+    insert. A page that is still on time for another tip is ingested.
+    The choice that was too late becomes a probe, so the date is not done.
+    """
+    accepted: set[str] = set()
+    rejected: set[str] = set()
+    instants: dict[str, datetime | None] = {}
+    for exact_url, choice in list(resolutions.items()):
+        if choice.kind != "use" or choice.chosen is None:
+            continue
+        moment = moments.get(exact_url)
+        item = by_url.get(choice.chosen.url)
+        if moment is None or not isinstance(item, Stored):
+            accepted.add(choice.chosen.url)
+            continue
+        if choice.chosen.url not in instants:
+            instants[choice.chosen.url] = _report_instant(item)
+        report_at = instants[choice.chosen.url]
+        if report_at is not None and report_at > moment.astimezone(timezone.utc):
+            rejected.add(choice.chosen.url)
+            resolutions[exact_url] = PostedChoice(
+                kind="probe",
+                exact=choice.exact,
+                chosen=None,
+                report_at=None,
+                probe=choice.chosen,
+            )
+            continue
+        accepted.add(choice.chosen.url)
+    return rejected - accepted
 
 
 def _cache_only(*, dry_run: bool, no_fetch: bool, fetch: bool) -> bool:
@@ -734,6 +880,7 @@ async def run_injury_season(
     by_url: dict[str, FetchResult] = {}
     requests_made = 0
     paused = False
+    pause_blocks_run = True
     pause_reason: str | None = None
     probe_urls: tuple[str, ...] = ()
     limiter = RateLimiter(clock)
@@ -783,15 +930,22 @@ async def run_injury_season(
                 requests_made += extra
                 if fill_paused:
                     paused = True
+                    # The exact-name batch finished. One bad fallback name
+                    # must not stop later dates or later seasons.
+                    pause_blocks_run = False
                     pause_reason = fill_reason
 
     counted: dict[str, _Counted] = {}
     ingest_calls = 0
+    skip_urls = _drop_titles_after_t(moments, by_url, resolutions)
     for item in by_url.values():
         if isinstance(item, Missing):
             counted[item.url] = _Counted("missing", 0, 0, 0, False)
             continue
         if isinstance(item, Stored):
+            if item.url in skip_urls:
+                counted[item.url] = _Counted("failed", 0, 0, 0, False)
+                continue
             counted[item.url] = await _count_stored(
                 conn, item, dry_run=dry_run, catalog=catalog
             )
@@ -807,8 +961,10 @@ async def run_injury_season(
 
     if not dry_run:
         for plan in pending:
+            # An earlier date that did not finish must not hide a later
+            # date that did. Skip the open date and keep going.
             if not _settled(plan, by_url, resolutions):
-                break
+                continue
             found = missing = failed = 0
             for slot in plan.slots:
                 kind = _slot_kind(slot.url, counted, resolutions)
@@ -826,6 +982,8 @@ async def run_injury_season(
                 found=found,
                 missing=missing,
                 failed=failed,
+                slots=plan.slots,
+                resolutions=resolutions,
             )
 
     return _coverage(
@@ -839,6 +997,7 @@ async def run_injury_season(
         fetched_urls=tuple(ordered) + probe_urls,
         ingest_calls=ingest_calls,
         resolutions=resolutions,
+        pause_blocks_run=pause_blocks_run,
     )
 
 
@@ -866,6 +1025,7 @@ def _coverage(
     fetched_urls: tuple[str, ...],
     ingest_calls: int,
     resolutions: dict[str, PostedChoice] | None = None,
+    pause_blocks_run: bool = True,
 ) -> SeasonCoverage:
     """Add each URL once into the season totals, and once into its date.
 
@@ -944,6 +1104,7 @@ def _coverage(
         fetched_urls=fetched_urls,
         ingest_calls=ingest_calls,
         unchanged=unchanged,
+        pause_blocks_run=pause_blocks_run,
     )
 
 
@@ -1016,6 +1177,6 @@ async def run_injury_backfill(
         )
         reports.append(report)
         previous_requests = report.requests_made
-        if report.paused:
+        if report.paused and report.pause_blocks_run:
             break
     return reports
