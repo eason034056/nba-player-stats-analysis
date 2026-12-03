@@ -12,7 +12,7 @@ The protocol in `docs/decisions/SPO-164/protocol.md` was written before the fixt
 
 **Types**
 
-- `EdgeFit`: `models` (one regressor per sum market, or `None`), `features_requested` (the allow-list), `features_actually_fit` (columns that were not all missing on the training rows).
+- `EdgeFit`: `models` (one regressor per sum market, or `None`), `feature_names` (the allow-list), `features_actually_fit` (columns that were not all missing on the training rows).
 - Prediction frame, the contract another study calls: `game_date`, `prediction`, `line`, `actual`, `over_price`, `under_price`.
 - `train_mask`: one boolean per row in the current order. `True` chooses `m` and is not scored. `False` is scored. Passing `margin` skips the choice. Passing both scores only the `False` rows at that frozen margin. Passing neither raises.
 
@@ -58,18 +58,23 @@ SPO-162's both-arm correlation with the line was 0.986, so a model that can see 
 
 ## Tests
 
-From `backend/`, `DATABASE_URL=""`. Full backend suite: **1967 passed, 345 skipped, 3 xfailed, 3 failed** in 62 seconds. The 3 failures are `test_spo160_injury_report_backfill.py` (two tests) and `test_spo160_qa_review.py::test_pause_cli_exits_1_and_prints_the_pause`. Each one is `Connect call failed` to `127.0.0.1:5432`. Those files do not import the SPO-164 modules. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed. Related ML tests before the full suite: 242 passed, 3 skipped.
+From `backend/`. The SPO-164 files do not open a database, so they were run with `DATABASE_URL=""`, which skips database tests: `tests/test_spo164_qa_pr150.py` 15 passed, `tests/test_spo164_edge_vs_line.py` 17 passed.
+
+The full suite needs a throwaway database. The command is `DATABASE_URL=postgresql://<user>@localhost:<port>/<throwaway_db> python3 -m pytest` from `backend/`. Do not use port 5434, and do not write a real password into this file. An empty `DATABASE_URL` skips database tests and makes the SPO-160 CLI tests dial port 5432. On a throwaway Postgres 16 the full suite was **2315 passed, 17 skipped, 4 xfailed, 0 failed**. Ruff `0.17.4` with `--select E9,F63,F7,F82` passed on the edited modules.
 
 ### Mutation checks
 
-Both edits were restored. The suite above is the restored tree.
+Each edit was restored before the suite above.
 
 | Guard | Edit | Result |
 |---|---|---|
-| Walk-forward train date is strictly before the test week | `value < test_start` changed to `value <= test_start` | `test_walk_forward_train_dates_stay_before_the_test_week` failed: `EdgeStudyError: walk-forward train date is not strictly before the test week: max train 2026-02-03 and min test 2026-02-03` |
-| Hit-rate interval must start above 0.524 | `>` changed to `>=` | `test_eligibility_matches_the_protocol_thresholds` failed: `market_is_eligible(0.524, 0.01, 30, 200)` returned `True` |
+| Walk-forward train date is strictly before the test week | `value < test_start` changed to `value <= test_start` | `test_walk_forward_train_dates_stay_before_the_test_week` failed: `EdgeStudyError` max train `2026-02-03` and min test `2026-02-03` |
+| Hit-rate interval must start above 0.524 | `>` changed to `>=` | `market_is_eligible(0.524, 0.01, 30, 200)` returned `True` |
+| MAE uses only rows with a finite line | the `np.isfinite(lines)` term was removed from `comparison_mae` | `test_prediction_mae_ignores_unlined_rows_with_small_errors` failed: `mae_rows` was 4, not 2 |
 
 ### CLI fixture summary
+
+This command reads the fixture file and does not open a database. `DATABASE_URL=""` here is not the full-suite command.
 
 ```
 DATABASE_URL="" python -m app.ml.edge_vs_line \
@@ -95,7 +100,7 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 | Fixture command end to end, summary pasted above | Yes |
 | Blast-radius table | Yes, this file |
 | Mutation of two guards, then restore | Yes |
-| Full backend suite | Yes. 1967 passed, 345 skipped, 3 xfailed, 3 failed on a missing Postgres at port 5432 |
+| Full backend suite | Yes, on a throwaway Postgres. 2315 passed, 17 skipped, 4 xfailed, 0 failed. The documented command uses a placeholder host, not a real password |
 
 ## 每個函式的字面意思與用法
 
@@ -106,7 +111,8 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 - `LineFreeError`：line-free 是「不含盤口線」。Error 是錯誤。特徵名單不乾淨時丟出這個錯誤。
 - `line_free_feature_names()`：回傳唯一允許的欄位名稱 tuple。內容是主客場、出賽計數、近 5 與近 10 場的箱型數據，加上傷病缺陣欄位。沒有參數。訓練前呼叫它，不要在訓練器裡再抄一份名單。
 - `denied_line_feature_names()`：denied 是「明確拒絕」。回傳盤口線、兩邊價格、比賽讓分、總分、隱含得分這些欄位名稱。
-- `is_denied_feature(name)`：is 是「是不是」。一個名稱若在拒絕名單裡、以 `y_` 或 `prop_line_` 或 `opening_` 開頭、或名稱裡含 vig、line movement、missing line、implied probability，就回傳 True。
+- `is_denied_feature(name)`：is 是「是不是」。先把名稱轉成小寫，並把 `openingSpread` 這種駝峰拆成 `opening_spread`。`closing_`、`opening_`、`line_`、`prop_`、`implied_` 開頭的名稱會被拒絕。名稱裡含 `odds` 或 `moneyline`，或以 `_odds` 結尾，也會被拒絕。`vig`、`line`、`spread`、`total`、`price`、`book`、`consensus` 只在整個名稱或用 `_` 切開的一段完全相等時才拒絕，所以 `vigorous` 不會被拒絕。
+- `comparison_mae(actual, prediction, line, last10=None)`：comparison 是「放在一起比」。MAE 是平均絕對誤差。只使用盤口線有限的列。沒有線的列，即使預測很接近實際值，也不進預測、盤口、近 10 場這三個誤差。
 - `assert_line_free_features(names)`：assert 是「斷言，不過就中止」。先檢查允許名單自己沒有被拒絕的名字，再檢查傳入的每一個名字都在允許名單上。`fit_edge_models` 在擬合前與丟掉全空欄之後各呼叫一次。
 
 ### `edge_picks.py`：預測已經算完之後才談邊
@@ -130,9 +136,9 @@ Points walk-forward: hit rate 1.0000, ROI 0.9091, correlation with the line 0.00
 - `fit_edge_models(train, seed)`：只擬合總分型玩法。二元玩法（double-double、triple-double）不擬合。超參數與 `fit_baseline` 相同，`min_samples_leaf` 是 20，不做搜尋。
 - `predict_market(fit, frame, market)`：沒有模型時回傳全是 NaN，之後就不會形成注。
 - `prediction_table(frame, market, predicted)`：把資料集的日期、盤口、實際值、兩邊價格排成 `evaluate_edge_picks` 要的六欄。
-- `injury_coverage(frame)`：數有多少列傷病欄不是空的。`claim_injury_effect` 固定是 False。覆蓋率不是傷病效果。
-- `run_edge_study(...)`：跑完 regime (a) 與 regime (b)。`eligible` 只看 walk-forward 合併後的池。regime (a) 的真實開盤子集只報告。`multi_season` 固定是 False。
-- `render_report(result)`：把彙總寫成 Markdown。`synthetic` 為真時第一行標明這是假資料。
+- `injury_coverage(frame)`：數傷病覆蓋。數字 0 不算覆蓋，只有非零的傷病欄或非空的狀態字才算。`claim_injury_effect` 固定是 False。
+- `run_edge_study(...)`：跑完 regime (a) 與 regime (b)。`eligible` 只看 walk-forward 合併後的池。`synthetic` 為真時 `ran_against_database` 是 false、`real_database_metrics` 是 PENDING。不是合成資料時這兩個欄改成這次輸入本身的結果，不再寫死 PENDING。
+- `render_report(result)`：把彙總寫成 Markdown。`synthetic` 為真時第一行標明這是假資料，文末寫真實資料庫的數字不在這次。不是合成資料時文末不寫那句。
 - `main(argv=None)`：命令列。成功回傳 0，資料錯誤回傳 1。錯誤訊息若含 `://` 會在協定之前截斷，避免印出連線字串。
 
 用法（在 `backend/`）：
@@ -154,4 +160,4 @@ DATABASE_URL="" python -m app.ml.edge_vs_line \
 
 ## Progress notes (for the docs PR)
 
-SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are PENDING. The 2020-21+ dataset stays on SPO-168.
+SPO-164 measures whether a box-score and injury model, which never sees the prop line, beats that line as an over/under at the posted price. The line-free feature list and the edge pick evaluator are importable. The deny check is case-insensitive. MAE for the prediction, the line, and the last-10 mean uses only rows with a finite line. A synthetic run is labeled as such; a run that is not marked synthetic is not labeled pending. Injury coverage ignores stored zeros. Checked-in output is a synthetic fixture: every market is ineligible. Real-database metrics are not copied into this summary. The 2020-21+ dataset stays on SPO-168.

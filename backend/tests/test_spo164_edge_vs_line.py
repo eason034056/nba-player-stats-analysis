@@ -15,6 +15,7 @@ from app.ml.edge_picks import (
     PREDICTION_COLUMNS,
     assign_picks,
     choose_margin,
+    comparison_mae,
     date_cluster_bootstrap_mean,
     evaluate_edge_picks,
     holm_adjust,
@@ -22,7 +23,9 @@ from app.ml.edge_picks import (
 )
 from app.ml.edge_vs_line import (
     fit_edge_models,
+    injury_coverage,
     predict_market,
+    render_report,
     run_edge_study,
     training_and_test_masks,
 )
@@ -66,6 +69,9 @@ def test_allow_list_rejects_prop_odds_and_line_names() -> None:
     assert is_denied_feature("missing_line")
     assert is_denied_feature("vig_free_prob")
     assert is_denied_feature("y_player_points")
+    assert is_denied_feature("team_implied_moneyline")
+    assert is_denied_feature("vigorous") is False
+    assert is_denied_feature("lineup") is False
     with pytest.raises(LineFreeError):
         assert_line_free_features(["is_home", "prop_line_player_points"])
     with pytest.raises(LineFreeError):
@@ -469,6 +475,76 @@ def test_synthetic_study_stays_ineligible_and_does_not_copy_the_line() -> None:
     dumped = str(result)
     assert "900001" not in dumped
     assert "://" not in dumped
+
+
+def test_prediction_mae_ignores_unlined_rows_with_small_errors() -> None:
+    """Unlined rows are close. Lined rows are far. The mean uses only the lined rows."""
+    rows = [
+        _bet(game_date="2026-02-01", prediction=10.0, line=np.nan, actual=10.1, last10=10.0),
+        _bet(game_date="2026-02-01", prediction=10.0, line=np.nan, actual=10.0, last10=10.0),
+        _bet(game_date="2026-02-02", prediction=30.0, line=10.0, actual=10.0, last10=40.0),
+        _bet(game_date="2026-02-03", prediction=30.0, line=10.0, actual=10.0, last10=40.0),
+    ]
+    scored = evaluate_edge_picks(pd.DataFrame(rows), margin=0.0, draws=5, seed=164)
+    assert scored["mae_rows"] == 2
+    assert scored["mae_prediction"] == pytest.approx(20.0)
+    assert scored["mae_line"] == pytest.approx(0.0)
+    assert scored["mae_last10"] == pytest.approx(30.0)
+    direct = comparison_mae(
+        np.array([10.1, 10.0, 10.0, 10.0]),
+        np.array([10.0, 10.0, 30.0, 30.0]),
+        np.array([np.nan, np.nan, 10.0, 10.0]),
+        np.array([10.0, 10.0, 40.0, 40.0]),
+    )
+    assert direct["mae_prediction"] == scored["mae_prediction"]
+
+
+def _bet(**kwargs: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "game_date": "2026-02-01",
+        "prediction": 20.0,
+        "line": 10.0,
+        "actual": 15.0,
+        "over_price": -110,
+        "under_price": -110,
+    }
+    row.update(kwargs)
+    return row
+
+
+def test_origin_labels_follow_the_synthetic_flag() -> None:
+    frame = pd.DataFrame(build_rows())
+    common = {
+        "cutoff": date(2026, 1, 15),
+        "windows": parse_real_opener_windows("2026-01-27:2026-03-22"),
+        "draws": 1,
+        "seed": 164,
+        "recorded_at": "2026-12-03T00:00:00+00:00",
+    }
+    made = run_edge_study(frame, synthetic=True, **common)
+    real = run_edge_study(frame, synthetic=False, **common)
+    assert made["ran_against_database"] is False
+    assert made["real_database_metrics"] == "PENDING"
+    assert "not in this run" in render_report(made)
+    assert real["ran_against_database"] is True
+    assert real["real_database_metrics"] == "scored from the input dataset"
+    real_report = render_report(real)
+    assert "not in this run" not in real_report
+    assert "not marked synthetic" in real_report
+
+
+def test_injury_coverage_does_not_count_a_stored_zero() -> None:
+    frame = pd.DataFrame(
+        {
+            "team_missing_minutes": [0.0, 0.0, 12.0],
+            "player_injury_status": [None, None, None],
+        }
+    )
+    coverage = injury_coverage(frame)
+    assert coverage["zero_counts_as_coverage"] is False
+    assert coverage["rows_with_nonzero_injury_value"] == 1
+    assert coverage["nonzero_injury_value_share"] == pytest.approx(1 / 3)
+    assert coverage["rows_with_any_injury_value"] == 1
 
 
 def test_synthetic_rows_are_nba_and_not_2026() -> None:

@@ -41,8 +41,9 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from app.ml.ablation_injury import (
     AblationError,
     _p_out_column,
+    _status_text,
     numeric_matrix,
-    official_coverage_count,
+    official_value_columns,
 )
 from app.ml.baseline import (
     BINARY_MARKETS,
@@ -50,6 +51,7 @@ from app.ml.baseline import (
     BaselineError,
     _numeric_array,
     label_column,
+    naive_projection,
 )
 from app.ml.edge_picks import (
     BREAKEVEN_HIT_RATE,
@@ -58,6 +60,7 @@ from app.ml.edge_picks import (
     MARGIN_GRID,
     assign_picks,
     choose_margin,
+    comparison_mae,
     evaluate_edge_picks,
     holm_adjust,
     summarize_picks,
@@ -218,8 +221,21 @@ def _column_or_nan(frame: pd.DataFrame, name: str) -> np.ndarray:
     return _numeric_array(frame[name])
 
 
+def _last10_values(frame: pd.DataFrame, market: str) -> np.ndarray:
+    """Last-10 naive for each row. A missing window stays NaN. It is not filled with 0."""
+    values: list[float] = []
+    for row in frame.to_dict(orient="records"):
+        naive = naive_projection(row, market)
+        values.append(np.nan if naive is None else float(naive))
+    return np.asarray(values, dtype=np.float64)
+
+
 def prediction_table(frame: pd.DataFrame, market: str, predicted: np.ndarray) -> pd.DataFrame:
-    """Build the column contract :func:`evaluate_edge_picks` requires."""
+    """Build the column contract :func:`evaluate_edge_picks` requires.
+
+    ``last10`` is the naive mean. It is not a feature. MAE uses it only on
+    rows that also have a finite line.
+    """
     if len(predicted) != len(frame):
         raise EdgeStudyError("predictions do not align with the rows")
     return pd.DataFrame(
@@ -230,12 +246,33 @@ def prediction_table(frame: pd.DataFrame, market: str, predicted: np.ndarray) ->
             "actual": label_column(frame, market),
             "over_price": _column_or_nan(frame, prop_over_odds_column(market)),
             "under_price": _column_or_nan(frame, prop_under_odds_column(market)),
+            "last10": _last10_values(frame, market),
         }
     )
 
 
+def _nonzero_injury_rows(frame: pd.DataFrame) -> int:
+    """Rows with a non-zero injury number or a non-empty status word.
+
+    A stored zero is not coverage. ``official_coverage_count`` treats a
+    zero as present, which makes an all-zero export look fully covered.
+    """
+    if frame.empty:
+        return 0
+    mask = np.zeros(len(frame), dtype=bool)
+    for name in official_value_columns():
+        if name not in frame.columns:
+            continue
+        if name == "player_injury_status":
+            mask |= np.array([_status_text(value) for value in frame[name].tolist()], dtype=bool)
+            continue
+        values = _numeric_array(frame[name])
+        mask |= np.isfinite(values) & (values != 0.0)
+    return int(mask.sum())
+
+
 def injury_coverage(frame: pd.DataFrame) -> dict[str, Any]:
-    """Count injury values. The counts are coverage, not an effect."""
+    """Count non-zero injury values. The counts are coverage, not an effect."""
     rows = int(len(frame))
     if rows == 0:
         share = None
@@ -243,15 +280,18 @@ def injury_coverage(frame: pd.DataFrame) -> dict[str, Any]:
         covered = 0
         p_rows = 0
     else:
-        covered = official_coverage_count(frame)
+        covered = _nonzero_injury_rows(frame)
         p_out = _p_out_column(frame)
-        p_rows = int(np.isfinite(p_out).sum())
+        p_rows = int((np.isfinite(p_out) & (p_out != 0.0)).sum())
         share = covered / rows
         p_share = p_rows / rows
     return {
         "row_count": rows,
         "rows_with_any_injury_value": covered,
         "any_injury_value_share": share,
+        "rows_with_nonzero_injury_value": covered,
+        "nonzero_injury_value_share": share,
+        "zero_counts_as_coverage": False,
         "rows_with_player_p_out": p_rows,
         "player_p_out_share": p_share,
         "claim_injury_effect": False,
@@ -309,6 +349,8 @@ def _score_public(result: dict[str, Any]) -> dict[str, Any]:
         "correlation_prediction_vs_line": result["correlation_prediction_vs_line"],
         "mae_prediction": result["mae_prediction"],
         "mae_line": result["mae_line"],
+        "mae_last10": result["mae_last10"],
+        "mae_rows": result["mae_rows"],
         "test_rows": result["test_rows"],
     }
 
@@ -481,13 +523,17 @@ def run_edge_study(
         prediction = tables["prediction"].to_numpy(dtype=np.float64) if "prediction" in tables.columns else np.zeros(0)
         line = tables["line"].to_numpy(dtype=np.float64) if "line" in tables.columns else np.zeros(0)
         actual = tables["actual"].to_numpy(dtype=np.float64) if "actual" in tables.columns else np.zeros(0)
+        last10 = tables["last10"].to_numpy(dtype=np.float64) if "last10" in tables.columns else None
+        errors = comparison_mae(actual, prediction, line, last10)
         regime_b_markets[market] = {
             "model": summary,
             "always_over": baselines_over,
             "always_under": baselines_under,
             "correlation_prediction_vs_line": _corr(prediction, line),
-            "mae_prediction": _mae(actual, prediction),
-            "mae_line": _mae(actual, line),
+            "mae_prediction": errors["mae_prediction"],
+            "mae_line": errors["mae_line"],
+            "mae_last10": errors["mae_last10"],
+            "mae_rows": errors["mae_rows"],
             "test_rows": int(len(tables)),
         }
 
@@ -556,8 +602,8 @@ def run_edge_study(
             "Does a stat prediction that never sees the line beat that line "
             "as an over/under bet on the real-opener window?"
         ),
-        "ran_against_database": False,
-        "real_database_metrics": "PENDING",
+        "ran_against_database": not bool(synthetic),
+        "real_database_metrics": "PENDING" if synthetic else "scored from the input dataset",
         "multi_season": False,
         "seasons_trained": [2024, 2025],
         "production_flags_changed": False,
@@ -602,13 +648,6 @@ def _corr(left: np.ndarray, right: np.ndarray) -> float | None:
     if not math.isfinite(value):
         return None
     return value
-
-
-def _mae(left: np.ndarray, right: np.ndarray) -> float | None:
-    mask = np.isfinite(left) & np.isfinite(right)
-    if not bool(mask.any()):
-        return None
-    return float(np.mean(np.abs(left[mask] - right[mask])))
 
 
 def _json_ready(value: object) -> object:
@@ -682,9 +721,10 @@ def render_report(result: dict[str, Any]) -> str:
             "",
             result["regime_spo162_split"]["injury_coverage_train"]["note"],
             (
-                "Training rows with any injury value: "
-                f"{result['regime_spo162_split']['injury_coverage_train']['rows_with_any_injury_value']} "
-                f"of {result['regime_spo162_split']['injury_coverage_train']['row_count']}."
+                "Training rows with a non-zero injury value: "
+                f"{result['regime_spo162_split']['injury_coverage_train']['rows_with_nonzero_injury_value']} "
+                f"of {result['regime_spo162_split']['injury_coverage_train']['row_count']}. "
+                "A stored zero is not coverage."
             ),
             (
                 "Training rows with player_injury_p_out: "
@@ -720,13 +760,11 @@ def render_report(result: dict[str, Any]) -> str:
             f"picks {model['n_picks']}, dates {model['n_dates']}, "
             f"corr {_fmt(block['real_opener_subset']['correlation_prediction_vs_line'])}."
         )
-    lines.extend(
-        [
-            "",
-            "Real-database numbers are not in this run.",
-            "",
-        ]
-    )
+    if result["synthetic"]:
+        footer = "Real-database numbers are not in this run."
+    else:
+        footer = "These numbers come from the input dataset. This run is not marked synthetic."
+    lines.extend(["", footer, ""])
     return "\n".join(lines)
 
 

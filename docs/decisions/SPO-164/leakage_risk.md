@@ -12,11 +12,11 @@ The correlation between the prediction and the line is reported because a model 
 
 ## Where the line is allowed
 
-The line and the two posted prices are read only after the prediction exists. The edge is `prediction - line`. The margin is chosen on training rows only. Regime (a) uses the SPO-162 training rows that have a line. Those dates are on or before `2026-01-15`, which is before the real-opener window, so those lines are the vendor's first-seen-by-T stamps, not real openers. They choose a margin. They are not columns in the matrix.
+The line and the two posted prices are read only after the prediction exists. The edge is `prediction - line`. The margin is chosen on in-sample train predictions, so the train-period numbers are optimistic. Only the test period counts. Regime (a) uses the SPO-162 training rows that have a line. Those dates are on or before `2026-01-15`, which is before the real-opener window, so those lines are the vendor's first-seen-by-T stamps, not real openers. They choose a margin. They are not columns in the matrix.
 
 Regime (b) fits the stat model on every allowed row dated before the test week, including dates before the window. The margin for that week uses only earlier rows inside `2026-01-27` through `2026-03-22`. Placeholder lines do not choose the walk-forward margin. Each test week starts strictly after its training dates. A row is never in both roles for the same week.
 
-Scoring uses a line that the export built with `snapshot_at <= T`. This command does not re-read `snapshot_at`. A line that was written into the file by a different rule would be trusted. The export rule is the one in `prop_lines.line_visible_at_t`: exactly T is in, and a later stamp is out.
+Scoring uses a line that the export built with `snapshot_at <= T`. This command does not re-read `snapshot_at`. A line that was written into the file by a different rule would be trusted. The export rule is the one in `prop_lines.snapshot_visible_at_t`: exactly T is in, and a later stamp is out.
 
 ## The split
 

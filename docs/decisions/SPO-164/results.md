@@ -32,7 +32,11 @@ python -m app.ml.build_dataset \
   --include-prop-lines \
   --include-prop-prices \
   --out <local-spo164.parquet>
+```
 
+The next command reads that file and does not open a database. `DATABASE_URL=""` is only for that reason.
+
+```
 DATABASE_URL="" python -m app.ml.edge_vs_line \
   --dataset <local-spo164.parquet> \
   --cutoff 2026-01-15 \

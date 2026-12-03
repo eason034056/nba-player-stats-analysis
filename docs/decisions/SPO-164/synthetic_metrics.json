@@ -2,7 +2,7 @@
   "bootstrap_cluster": "game date",
   "bootstrap_draws": 2000,
   "break_even_hit_rate": 0.524,
-  "code_version": "e95db73",
+  "code_version": "b612f16",
   "command": "python -m app.ml.edge_vs_line --dataset tests/fixtures/spo164/dataset.json --synthetic --bootstrap-draws 2000 --seed 164 --out ../docs/decisions/SPO-164/synthetic_metrics.json --report ../docs/decisions/SPO-164/synthetic_report.md --eligibility-out ../docs/decisions/SPO-164/synthetic_eligibility.json",
   "cutoff": "2026-01-15",
   "data_label": "synthetic fixture, not real players",
@@ -23,7 +23,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -45,7 +45,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -67,7 +67,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -89,7 +89,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -111,7 +111,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -133,7 +133,7 @@
       "n_dates": 0,
       "n_picks": 0,
       "reason": "no non-push picks on the walk-forward",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": null,
       "roi_ci_high": null,
       "roi_ci_low": null,
@@ -155,7 +155,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -177,7 +177,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -199,7 +199,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -221,7 +221,7 @@
       "n_dates": 2,
       "n_picks": 20,
       "reason": "failed the pre-registered walk-forward gate",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": 0.9090909090909092,
       "roi_ci_high": 0.9090909090909092,
       "roi_ci_low": 0.9090909090909092,
@@ -241,7 +241,7 @@
       "n_dates": 0,
       "n_picks": 0,
       "reason": "no two-sided over/under line; not a residual and not a pick market",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": null,
       "roi_ci_high": null,
       "roi_ci_low": null,
@@ -261,7 +261,7 @@
       "n_dates": 0,
       "n_picks": 0,
       "reason": "no two-sided over/under line; not a residual and not a pick market",
-      "recorded_at": "2026-12-03T04:18:02+00:00",
+      "recorded_at": "2026-12-03T04:51:21+00:00",
       "roi": null,
       "roi_ci_high": null,
       "roi_ci_low": null,
@@ -291,7 +291,7 @@
       "start": "2026-01-27"
     }
   ],
-  "recorded_at": "2026-12-03T04:18:02+00:00",
+  "recorded_at": "2026-12-03T04:51:21+00:00",
   "regime_real_opener_walk_forward": {
     "fit": {
       "feature_names": [
@@ -488,7 +488,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -496,8 +496,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": 0.0,
+        "mae_last10": 0.0,
         "mae_line": 22.0,
         "mae_prediction": 0.00013280698331996632,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -582,7 +584,7 @@
           "n_dates": 0,
           "n_picks": 0,
           "reason": "no non-push picks on the walk-forward",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": null,
           "roi_ci_high": null,
           "roi_ci_low": null,
@@ -590,8 +592,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": null,
+        "mae_last10": null,
         "mae_line": null,
-        "mae_prediction": 0.0,
+        "mae_prediction": null,
+        "mae_rows": 0,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -676,7 +680,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -684,8 +688,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": 0.0,
+        "mae_last10": 0.0,
         "mae_line": 22.0,
         "mae_prediction": 0.00013280698331996632,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -770,7 +776,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -778,8 +784,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": 0.0,
+        "mae_last10": 25.0,
         "mae_line": 22.0,
         "mae_prediction": 0.00013280698331996632,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -864,7 +872,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -872,8 +880,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": 0.0,
+        "mae_last10": 25.0,
         "mae_line": 22.0,
         "mae_prediction": 0.00013280698331996632,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -958,7 +968,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -966,8 +976,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": 0.0,
+        "mae_last10": 50.0,
         "mae_line": 22.0,
         "mae_prediction": 0.00013280698331996632,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -1052,7 +1064,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -1060,8 +1072,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": 0.0,
+        "mae_last10": 0.0,
         "mae_line": 22.0,
         "mae_prediction": 0.00013280698331996632,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -1146,7 +1160,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -1154,8 +1168,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": 0.0,
+        "mae_last10": 25.0,
         "mae_line": 22.0,
         "mae_prediction": 0.00013280698331996632,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -1240,7 +1256,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -1248,8 +1264,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": null,
+        "mae_last10": 0.0,
         "mae_line": 3.0,
         "mae_prediction": 1.3280699840779461e-05,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -1334,7 +1352,7 @@
           "n_dates": 2,
           "n_picks": 20,
           "reason": "failed the pre-registered walk-forward gate",
-          "recorded_at": "2026-12-03T04:18:02+00:00",
+          "recorded_at": "2026-12-03T04:51:21+00:00",
           "roi": 0.9090909090909092,
           "roi_ci_high": 0.9090909090909092,
           "roi_ci_low": 0.9090909090909092,
@@ -1342,8 +1360,10 @@
           "ticket_id": "SPO-164"
         },
         "correlation_prediction_vs_line": null,
+        "mae_last10": 0.0,
         "mae_line": 3.0,
         "mae_prediction": 1.3280699840779461e-05,
+        "mae_rows": 20,
         "model": {
           "bootstrap_cluster": "game date",
           "bootstrap_draws": 2000,
@@ -1465,11 +1485,14 @@
     "injury_coverage_train": {
       "any_injury_value_share": 0.0,
       "claim_injury_effect": false,
+      "nonzero_injury_value_share": 0.0,
       "note": "Injury rows in the history database do not have player ids yet, so these columns may be near-empty. The shares below are coverage only. They are not an injury effect.",
       "player_p_out_share": 0.0,
       "row_count": 60,
       "rows_with_any_injury_value": 0,
-      "rows_with_player_p_out": 0
+      "rows_with_nonzero_injury_value": 0,
+      "rows_with_player_p_out": 0,
+      "zero_counts_as_coverage": false
     },
     "markets": {
       "player_assists": {
@@ -1560,8 +1583,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -1681,8 +1706,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -1829,8 +1856,10 @@
               "roi_ci_low": null
             }
           ],
+          "mae_last10": null,
           "mae_line": null,
-          "mae_prediction": 0.0,
+          "mae_prediction": null,
+          "mae_rows": 0,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -1950,8 +1979,10 @@
               "roi_ci_low": null
             }
           ],
+          "mae_last10": null,
           "mae_line": null,
-          "mae_prediction": 0.0,
+          "mae_prediction": null,
+          "mae_rows": 0,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -2098,8 +2129,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -2219,8 +2252,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -2367,8 +2402,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 25.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -2488,8 +2525,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 25.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -2636,8 +2675,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 25.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -2757,8 +2798,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 25.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -2905,8 +2948,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 50.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -3026,8 +3071,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 50.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -3174,8 +3221,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -3295,8 +3344,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -3443,8 +3494,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 25.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -3564,8 +3617,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 25.0,
           "mae_line": 22.0,
           "mae_prediction": 0.00013280698331996632,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -3712,8 +3767,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 3.0,
           "mae_prediction": 1.3280699840779463e-05,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -3833,8 +3890,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 3.0,
           "mae_prediction": 1.3280699840779461e-05,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [
@@ -3981,8 +4040,10 @@
               "roi_ci_low": 0.9090909090909093
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 3.0,
           "mae_prediction": 1.3280699840779463e-05,
+          "mae_rows": 30,
           "margin": 0.0,
           "margin_choice": {
             "grid": [],
@@ -4102,8 +4163,10 @@
               "roi_ci_low": 0.909090909090909
             }
           ],
+          "mae_last10": 0.0,
           "mae_line": 3.0,
           "mae_prediction": 1.3280699840779461e-05,
+          "mae_rows": 50,
           "margin": 0.0,
           "margin_choice": {
             "grid": [

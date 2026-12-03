@@ -12,33 +12,58 @@ the export.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from app.ml.absence import ABSENCE_FEATURE_COLUMNS, OFFICIAL_COUNT_COLUMNS
 from app.ml.ablation_injury import PLAYER_P_OUT
-from app.ml.baseline import LINE_COLUMNS
+from app.ml.baseline import LINE_COLUMNS, POST_TIP_COLUMNS
 from app.ml.features import COUNT_COLUMNS, form_column_names
 from app.ml.game_odds import ODDS_COLUMNS
 from app.ml.prop_lines import prop_line_column_names, prop_price_column_names
 
-# Prefixes that are line or odds columns even if a new name is added later.
+# A new column that starts with one of these is a line, a price, or a label.
 _DENY_PREFIXES: tuple[str, ...] = (
-    "prop_line_",
-    "prop_over_odds_",
-    "prop_under_odds_",
-    "prop_milestone_odds_",
+    "closing_",
     "opening_",
+    "line_",
+    "prop_",
+    "implied_",
+    "y_",
+    "vig_",
     "team_implied_",
     "opp_implied_",
 )
 
-# Words that mean the column was built from a price or a line.
-_DENY_WORDS: tuple[str, ...] = (
-    "vig",
-    "line_movement",
-    "missing_line",
-    "implied_prob",
+# Matched as the whole name or as one piece split on "_".
+# "vigorous" and "lineup" are not these words, so they stay allowed.
+_DENY_TOKENS: frozenset[str] = frozenset(
+    {
+        "vig",
+        "line",
+        "spread",
+        "total",
+        "price",
+        "book",
+        "consensus",
+    }
 )
+
+# Exact names from the sibling multi-season block list that a prefix misses.
+_DENY_EXACT: frozenset[str] = frozenset(
+    {
+        "game_odds_snapshots",
+        "player_prop_snapshots",
+        "missing_line",
+        "line_missing",
+        "implied_prob",
+        "implied_probability",
+        "no_vig_prob",
+        "line_movement",
+    }
+)
+
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
 class LineFreeError(ValueError):
@@ -72,16 +97,32 @@ def denied_line_feature_names() -> tuple[str, ...]:
     return ODDS_COLUMNS + LINE_COLUMNS + prop_line_column_names() + prop_price_column_names()
 
 
+def _folded_name(name: str) -> str:
+    """Return ``name`` in lower snake case, so ``Opening_spread`` and ``openingSpread`` match."""
+    return _CAMEL_BOUNDARY.sub("_", name).lower()
+
+
 def is_denied_feature(name: str) -> bool:
-    """Return whether ``name`` is a line, a price, or a game-odds column."""
-    if name in set(denied_line_feature_names()):
+    """Return whether ``name`` is a line, a price, a label, or a game-odds column.
+
+    The check ignores letter case. ``closing_``, ``opening_``, ``line_``,
+    ``prop_``, and ``implied_`` are denied as prefixes. A name that contains
+    ``odds`` or ``moneyline``, or that ends in ``_odds``, is denied. Short
+    words (``vig``, ``line``, ``spread``, ``total``, ``price``, ``book``,
+    ``consensus``) match the whole name or one ``_`` piece, so ``vigorous``
+    is not denied. This is the list a later study should import.
+    """
+    folded = _folded_name(name)
+    known = {_folded_name(item) for item in denied_line_feature_names()}
+    known.update(_folded_name(item) for item in POST_TIP_COLUMNS)
+    known.update(_DENY_EXACT)
+    if folded in known:
         return True
-    if name.startswith("y_"):
+    if folded.startswith(_DENY_PREFIXES):
         return True
-    if name.startswith(_DENY_PREFIXES):
+    if "odds" in folded or "moneyline" in folded or folded.endswith("_odds"):
         return True
-    lowered = name.lower()
-    return any(word in lowered for word in _DENY_WORDS)
+    return any(token in _DENY_TOKENS for token in folded.split("_"))
 
 
 def assert_line_free_features(names: Sequence[str]) -> None:

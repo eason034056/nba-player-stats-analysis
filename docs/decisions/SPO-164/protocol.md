@@ -53,7 +53,7 @@ The target for each sum market is `y_<market>`, the actual stat. Histogram gradi
 
 The grid is `0`, `0.5`, and `1.0`, in stat units. It is fixed here, before any result.
 
-On the training rows only, each grid value is scored. The value with the highest ROI wins. A tie goes to the higher hit rate, then to the smaller margin. A grid value with no priced, non-push pick is skipped. If every value is skipped, the margin is `0`.
+On the training rows only, each grid value is scored. The value with the highest ROI wins. A tie goes to the higher hit rate, then to the smaller margin. A grid value with no priced, non-push pick is skipped. If every value is skipped, the margin is `0`. The margin is chosen on in-sample train predictions, so the train-period numbers are optimistic. Only the test period counts.
 
 Over when `prediction - line > m`. Under when `prediction - line < -m`. An edge that lands on `m` is not a pick. The test rows are scored at the chosen `m` and, separately, at every grid value. The grid on the test rows does not change the chosen `m`.
 
@@ -65,7 +65,7 @@ ROI uses the posted American price for the side that was bet, stake of 1. A pric
 
 Each sum market also gets an always-over baseline and an always-under baseline on the same lined rows. Those baselines do not use the model.
 
-MAE of the prediction against the actual, and MAE of the line against the actual, are secondary. The correlation between the prediction and the line is a diagnostic. A constant prediction has no correlation and is stored as null. It is not treated as 1.
+MAE of the prediction, the line, and the last-10 mean are secondary, and they use the same rows: rows whose line is finite. An unlined row is left out of all three. The correlation between the prediction and the line is a diagnostic. A constant prediction has no correlation and is stored as null. It is not treated as 1.
 
 ## Bootstrap and eligibility
 
@@ -88,7 +88,7 @@ Holm adjustment is applied across sum markets that have a finite one-sided boots
 
 ## Injury coverage
 
-The fit may include injury columns. The history database's injury rows do not have player ids yet, so those columns may be almost empty. The command reports the share of rows with any injury value and the share with `player_injury_p_out`. That share is coverage. It is not an injury effect, and this study does not claim one.
+The fit may include injury columns. The history database's injury rows do not have player ids yet, so those columns may be almost empty. The command reports the share of rows with a non-zero injury value. A stored zero is not coverage. The share with a non-zero `player_injury_p_out` is reported the same way. That share is coverage. It is not an injury effect, and this study does not claim one.
 
 ## Prices in the export
 

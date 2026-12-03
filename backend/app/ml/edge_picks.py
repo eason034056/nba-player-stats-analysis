@@ -434,11 +434,53 @@ def _finite_pair_corr(left: np.ndarray, right: np.ndarray) -> float | None:
     return float(np.corrcoef(left[mask], right[mask])[0, 1])
 
 
-def _mae(left: np.ndarray, right: np.ndarray) -> float | None:
-    mask = np.isfinite(left) & np.isfinite(right)
+def comparison_mae(
+    actual: np.ndarray,
+    prediction: np.ndarray,
+    line: np.ndarray,
+    last10: np.ndarray | None = None,
+) -> dict[str, float | int | None]:
+    """Mean absolute error on the rows whose line is finite.
+
+    The prediction, the line, and the last-10 mean share that row set.
+    A row with no line is left out of every number, even when the
+    prediction is close to the actual. When any last-10 value is finite,
+    a lined row with a missing last-10 is left out of all three so the
+    means stay on the same rows.
+    """
+    actual_values = np.asarray(actual, dtype=np.float64)
+    predicted = np.asarray(prediction, dtype=np.float64)
+    lines = np.asarray(line, dtype=np.float64)
+    mask = np.isfinite(lines) & np.isfinite(actual_values) & np.isfinite(predicted)
+    naive: np.ndarray | None
+    if last10 is None:
+        naive = None
+    else:
+        naive = np.asarray(last10, dtype=np.float64)
+        if naive.shape != mask.shape:
+            raise EdgePickError("last10 must have one value per row")
+        if bool(np.isfinite(naive).any()):
+            mask = mask & np.isfinite(naive)
+        else:
+            naive = None
+    empty: dict[str, float | int | None] = {
+        "mae_prediction": None,
+        "mae_line": None,
+        "mae_last10": None,
+        "mae_rows": 0,
+    }
     if not bool(mask.any()):
-        return None
-    return float(np.mean(np.abs(left[mask] - right[mask])))
+        return empty
+
+    def mean_abs(values: np.ndarray) -> float:
+        return float(np.mean(np.abs(actual_values[mask] - values[mask])))
+
+    return {
+        "mae_prediction": mean_abs(predicted),
+        "mae_line": mean_abs(lines),
+        "mae_last10": None if naive is None else mean_abs(naive),
+        "mae_rows": int(mask.sum()),
+    }
 
 
 def choose_margin(
@@ -596,6 +638,8 @@ def evaluate_edge_picks(
     prediction = _float_column(test, "prediction") if len(test) else np.zeros(0)
     line = _float_column(test, "line") if len(test) else np.zeros(0)
     actual = _float_column(test, "actual") if len(test) else np.zeros(0)
+    last10 = _float_column(test, "last10") if "last10" in test.columns else None
+    errors = comparison_mae(actual, prediction, line, last10)
     return {
         "market": market,
         "margin": chosen_margin,
@@ -605,8 +649,10 @@ def evaluate_edge_picks(
         "always_over": always_over,
         "always_under": always_under,
         "correlation_prediction_vs_line": _finite_pair_corr(prediction, line),
-        "mae_prediction": _mae(actual, prediction),
-        "mae_line": _mae(actual, line),
+        "mae_prediction": errors["mae_prediction"],
+        "mae_line": errors["mae_line"],
+        "mae_last10": errors["mae_last10"],
+        "mae_rows": errors["mae_rows"],
         "test_rows": int(len(test)),
         "candidate": _candidate(
             model,
