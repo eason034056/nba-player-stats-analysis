@@ -65,7 +65,7 @@ SPO-164, on a branch that is not merged, may keep a deny-list for the single-sea
 
 The provenance reuses `mask_command_string` from the baseline trainer, which masks passwords before the text is stored.
 
-MAE against the last-10 mean is computed on the rows where the label and the last-10 mean both exist. The last-10 mean falls back to last-5 when last-10 is missing. A row with both windows missing is left out of both means. The count of rows that used the last-5 fallback is stored on each fold and market.
+MAE against the last-10 mean is computed on the rows where the label and the last-10 mean both exist. The last-10 mean falls back to last-5 when last-10 is missing. A row with both windows missing is left out of both means. The count of rows that used the last-5 fallback is stored on each fold and market. A combo market where one component uses last-10 and another falls back to last-5 is labeled `last5`, and its baseline sums each component's own window. When `naive_window` is `last5`, `naive_last10` holds that last-5 sum.
 
 Hit rate, ROI, and date-cluster intervals are not computed. `attach_pick_scores` is the call site. With no evaluator passed in, it returns `status: pending`. After SPO-164 merges, pass that evaluator in. Do not add a second implementation here.
 
