@@ -248,25 +248,30 @@ def _last10_values(frame: pd.DataFrame, market: str) -> np.ndarray:
 
 
 def _quotes_from_cell(cell: object) -> list[dict[str, object]] | None:
-    """Parse one quote cell. None means the row has no quote payload."""
+    """Parse one quote cell. None means the row has no quote payload.
+
+    A list is checked before a null test. A null test on a list does not
+    return one boolean. A blank string is no payload. The caller skips a
+    missing payload. It does not use the stored American price.
+    """
     if cell is None:
         return None
-    try:
-        if pd.isna(cell):
-            return None
-    except TypeError:
-        pass
     if isinstance(cell, str):
         text = cell.strip()
         if not text:
             return None
         try:
-            parsed = json.loads(text)
+            parsed: object = json.loads(text)
         except json.JSONDecodeError as exc:
             raise EdgeStudyError("a prop book quote cell is not JSON") from exc
     elif isinstance(cell, list):
         parsed = cell
     else:
+        try:
+            if pd.isna(cell):
+                return None
+        except (TypeError, ValueError):
+            pass
         raise EdgeStudyError("a prop book quote cell is not a list")
     if not isinstance(parsed, list):
         raise EdgeStudyError("a prop book quote cell is not a list")
@@ -282,12 +287,11 @@ def _prices_for_market(
     frame: pd.DataFrame,
     market: str,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Line and prices for scoring. Quotes replace a mixed-book median.
+    """Line and prices for scoring. A pick uses books that posted the line.
 
-    Without a quote column, the stored line and prices stay. That is one
-    implicit book, which is how the synthetic fixture is built. With
-    quotes, only books that posted the bet line set the price. No such
-    book drops the line so the row is not a pick, and the drop is counted.
+    A missing quote column, a null cell, or a blank cell is an unposted
+    skip. The stored American price is not used. A quote on a different
+    line is the same skip. The multi-season scorer uses this parser.
     """
     lines = _column_or_nan(frame, prop_line_column(market)).copy()
     overs = _column_or_nan(frame, prop_over_odds_column(market)).copy()
@@ -295,10 +299,18 @@ def _prices_for_market(
     flags = np.zeros(len(frame), dtype=np.int8)
     name = prop_book_quotes_column(market)
     if name not in frame.columns:
+        flags[:] = 1
+        lines[:] = np.nan
+        overs[:] = np.nan
+        unders[:] = np.nan
         return lines, overs, unders, flags
     for index, cell in enumerate(frame[name].tolist()):
         books = _quotes_from_cell(cell)
         if books is None:
+            flags[index] = 1
+            lines[index] = np.nan
+            overs[index] = np.nan
+            unders[index] = np.nan
             continue
         line = float(lines[index])
         if not math.isfinite(line):
@@ -513,12 +525,23 @@ def injury_coverage(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def _usable(frame: pd.DataFrame) -> pd.DataFrame:
-    """Regular-season pregame rows from 2024 and 2025 only."""
+    """Regular-season pregame rows from 2024 and 2025, except Cup finals.
+
+    The championship dates are the same constant the multi-season split
+    uses. 2024-12-17 and 2025-12-16 would otherwise enter this study.
+    2023-12-09 is already outside the two seasons.
+    """
+    from app.ml.multiseason import NBA_CUP_CHAMPIONSHIP_DATES
+
     seasons = pd.to_numeric(frame["season"], errors="coerce")
+    championship = [
+        as_date(value) in NBA_CUP_CHAMPIONSHIP_DATES for value in frame["date"].tolist()
+    ]
     mask = (
         (frame["info_source"].astype(str) == "pregame")
         & (frame["season_type"].astype(str) == "regular_season")
         & seasons.isin([2024, 2025])
+        & ~pd.Series(championship, index=frame.index)
     )
     return frame.loc[mask].reset_index(drop=True)
 

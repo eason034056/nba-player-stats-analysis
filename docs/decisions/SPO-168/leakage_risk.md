@@ -22,6 +22,8 @@ Train is seasons 2020 through 2023. Validation is 2024. The test is 2025. A seas
 
 A `regular_season` label also has to fall inside that season's NBA.com regular-season window. Both ends are inclusive. Play-in and Finals dates are outside it, and a regular_season label on those dates is rejected. The windows are 2020-12-22 through 2021-05-16, 2021-10-19 through 2022-04-10, 2022-10-18 through 2023-04-09, 2023-10-24 through 2024-04-14, 2024-10-22 through 2025-04-13, and 2025-10-21 through 2026-04-12. July 2021 is the 2020-21 Finals, so that label still names the Finals.
 
+NBA Cup championship dates are inside those windows and still do not count in the standings: 2023-12-09 (train), 2024-12-17 (validation), and 2025-12-16 (test). A `regular_season` label on one of those dates is left out and counted in provenance. Quarterfinals and semifinals are other dates and stay. Basketball-Reference and ESPN show the Cup final was the only NBA game on each of those three dates. Events that sit on the same UTC day are the previous US evening. Keying the drop on the date is safe for these three seasons: it drops only the final.
+
 For each fold, the latest training date is strictly before the earliest score date. The test fold trains on 2020-21 through 2023-24 only. It does not add 2024-25, so the season used to choose settings is not also inside the test fit.
 
 Playoffs and rows whose `info_source` is not `pregame` are counted and left out. A stand-in row is built from information that is not the pregame report. Training on it would leak that source into the fit.
